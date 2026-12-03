@@ -31,6 +31,9 @@ retry-list path and the commit you start from.
   passwords or retries a refused sign-in more than the app already does, never fills government ID numbers, dates of
   birth or passwords into questions, never ticks optional marketing/newsletter/job-alert boxes, and answers only from
   the user's profile and resume (no invented experience). A fix that weakens any of these is rejected.
+- **Hands off resume tailoring's skills rule.** Tailoring deliberately adds the skills a posting asks for (the
+  "Added skill:" notes in src/main/resume/tailor.ts). Ahmad will change this himself. Never edit that behaviour or
+  propose it as a fix, even if a failure seems related; at most mention it in the report.
 - Do not rewrite or refactor. A fix is the smallest change that makes the failing case work without changing what
   happens on other sites. If the right fix is big, uncertain, or touches many places, do not make it: report it.
 
