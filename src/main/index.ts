@@ -7,6 +7,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSyn
 import { basename } from 'node:path'
 import type { AutoApplyResult, DocFile, DocKind, Job, JobStatus, PrefillResult, Profile, RawJob, RefreshProgress, Resume, SavedAnswer, Settings, Tailored, Usage, WorkdayLogin, LiveJob, LiveRun } from '../shared/types'
 import { defaultSettings, emptyProfile, emptyResume } from '../shared/types'
+import { flagAction } from '../shared/flags'
 import type { AppState } from '../shared/api'
 import * as db from './db'
 import { resolveStored } from './sources/linkedin-resolve'
@@ -160,7 +161,8 @@ async function tailorJob(jobId: string, withCover: boolean): Promise<Tailored> {
 
 // ---- Scheduled run (launchd starts the app with --scheduled-run at 9:00 and 21:00; see scripts/schedule.sh).
 // Get jobs, score them, then auto-apply to every open job that has no auto-apply mark yet (the same rule as the
-// Auto-apply button with no filters): jobs flagged before are left for the user. No daily limit.
+// Auto-apply button with no filters): jobs flagged before are left for the user, except a glitch waiting for its one
+// retry. Dead ends are removed and "already applied" jobs marked Applied as their results come in. No daily limit.
 let autoApplyJobs: (jobIds: string[]) => Promise<{ applied: number; flagged: number; left: number }>
 const SCHEDULE_FLAG = '--scheduled-run'
 let scheduledRunning = false
@@ -171,7 +173,8 @@ function autoApplyTargets(): string[] {
   const marks = db.kvGet<Record<string, AutoApplyResult>>('autoApply', {})
   // A LinkedIn-alert job not yet found on the employer's site is left to the refresh's lookups (40 a refresh): looking
   // each one up during the run would cost minutes per job, and most old alerts turn out closed.
-  return db.listJobs().filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && !marks[j.id] &&
+  // Jobs with a mark are left for the user, except a glitch waiting for its one retry.
+  return db.listJobs().filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && (!marks[j.id] || (marks[j.id].outcome === 'flagged' && marks[j.id].retry)) &&
     !(j.source === 'linkedin' && /linkedin\.com/i.test(j.applyUrl || j.url))).map(j => j.id)
 }
 async function scheduledRun(): Promise<void> {
@@ -382,14 +385,20 @@ function handlers(): void {
     hooks: jobId => ({ ...wdHooks(jobId), autoContinue: true, onUpdate: () => {} }),
     onResult: r => {
       const all = db.kvGet<Record<string, AutoApplyResult>>('autoApply', {})
-      db.kvSet('autoApply', { ...all, [r.jobId]: r })
+      const j = db.getJob(r.jobId)
+      const note = (line: string): string => `${j?.notes ? j.notes + '\n' : ''}${line} ${new Date().toLocaleDateString()}`
+      const open = !!j && !['applied', 'interview', 'offer', 'rejected'].includes(j.status)
+      let action = flagAction(r)
+      // A glitch gets one more try on the next scheduled run; a glitch again removes the job.
+      if (action === 'retry' && all[r.jobId]?.retry) action = 'remove'
+      db.kvSet('autoApply', { ...all, [r.jobId]: action === 'retry' ? { ...r, retry: true } : r })
       if (r.outcome === 'applied') {
-        const j = db.getJob(r.jobId)
-        db.updateJob(r.jobId, { status: 'applied', notes: `${j?.notes ? j.notes + '\n' : ''}Auto-applied ${new Date().toLocaleDateString()}` })
-      } else if (/posting has closed/i.test(r.reason)) {
-        // A closed posting leaves the job list (it stays under Hidden, and a refresh never adds it back).
-        const j = db.getJob(r.jobId)
-        if (j && j.status !== 'applied') db.updateJob(r.jobId, { status: 'hidden', notes: `${j.notes ? j.notes + '\n' : ''}Posting closed ${new Date().toLocaleDateString()}` })
+        db.updateJob(r.jobId, { status: 'applied', notes: note('Auto-applied') })
+      } else if (action === 'applied' && open) {
+        db.updateJob(r.jobId, { status: 'applied', notes: note('The site says you already applied: marked Applied') })
+      } else if (action === 'remove' && open) {
+        // A dead end leaves the job list (it stays under Hidden, and a refresh never adds it back).
+        db.updateJob(r.jobId, { status: 'hidden', notes: note(`Removed automatically (${r.reason.slice(0, 160)})`) })
       }
       send('autoApply', r)
       updateLive(r.jobId, { state: r.outcome, reason: r.outcome === 'applied' ? '' : r.reason, page: r.page, end: true })

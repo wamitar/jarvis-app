@@ -16,3 +16,21 @@ export const FLAG_TAG_LABEL: Record<FlagTag, string> = {
   robot: 'Robot check: apply yourself', 'already-applied': 'Already applied', account: 'Account step: needs you',
   'check-submitted': 'Check if submitted', 'needs-answer': 'Needs an answer', other: 'Flagged'
 }
+
+/**
+ * What to do with a job after auto-apply flagged it:
+ * - remove: a dead end nobody can apply through (closed, dead link, no form): the job leaves the list.
+ * - applied: the site says you already applied: the job is marked Applied.
+ * - retry: a glitch that often passes (stuck page, time limit, site error): tried once more on the next scheduled
+ *   run, and removed if it fails again.
+ * - keep: something only you can do (robot check, account, an answer or upload, check if it went through).
+ */
+export type FlagAction = 'remove' | 'applied' | 'retry' | 'keep'
+export function flagAction(r: Pick<AutoApplyResult, 'outcome' | 'reason'>): FlagAction {
+  if (r.outcome !== 'flagged') return 'keep'
+  const s = r.reason
+  if (/already applied|already submitted/i.test(s)) return 'applied'
+  if (/posting has closed|link looks dead|only a job-alert sign-up|^no application form found/i.test(s)) return 'remove'
+  if (/^stuck:|^took longer than|^the site said: "there was an error|^site did not accept the application|^no submit button found/i.test(s)) return 'retry'
+  return 'keep'
+}
