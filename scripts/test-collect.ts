@@ -64,9 +64,34 @@ const block = (n: number, title: string) => `<div role="group" aria-labelledby="
   <button aria-label="Delete Work Experience ${n}" onclick="this.parentNode.remove()">Delete</button></div>`
 await p.setContent(block(1, 'Research Intern') + block(2, '') + block(3, ''))
 const res2 = { filled: [] as string[], skipped: [] as string[], drafted: [], note: '', label: '' }
-await _test.removeEmptyWorkdayBlocks(p, [], res2 as never)
+await _test.removeEmptyWorkdayBlocks(p, [], res2 as never, { work: 1, education: 0 })
 const left = await p.locator('[role=group] h4').allInnerTexts()
 check('empty Workday blocks removed, filled one kept', JSON.stringify(left) === '["Work Experience 1"]', JSON.stringify({ left, res2 }))
+// Regression: Workday's parser left Work Experience 1 empty; it is kept (to be filled) while empty extras 2 and 3 go.
+await p.setContent(block(1, '') + block(2, '') + block(3, ''))
+await _test.removeEmptyWorkdayBlocks(p, [], { filled: [], skipped: [], drafted: [], note: '', label: '' } as never, { work: 1, education: 0 })
+const left2 = await p.locator('[role=group] h4').allInnerTexts()
+check('empty Work Experience 1 kept when the resume has an entry', JSON.stringify(left2) === '["Work Experience 1"]', JSON.stringify(left2))
+const edu = (n: number) => `<div role="group" aria-labelledby="e${n}"><h4 id="e${n}">Education ${n}</h4>
+  <label for="s${n}">School or University</label><input id="s${n}"><label for="d${n}">Degree</label><input id="d${n}">
+  <button aria-label="Delete Education ${n}" onclick="this.parentNode.remove()">Delete</button></div>`
+await p.setContent(edu(1) + edu(2))
+await _test.removeEmptyWorkdayBlocks(p, [], { filled: [], skipped: [], drafted: [], note: '', label: '' } as never, { work: 0, education: 1 })
+const left3 = await p.locator('[role=group] h4').allInnerTexts()
+check('empty Education 1 kept when the resume has an entry, extra removed', JSON.stringify(left3) === '["Education 1"]', JSON.stringify(left3))
+const N = new Set(['Ahmad Bitar - Resume.pdf'])
+const none = new Set<string>()
+check('wdError: only upload status -> empty', _test.cleanWdError('Ahmad Bitar - Resume.pdf successfully uploaded', N) === '')
+const w1 = _test.cleanWdError('Ahmad Bitar - Resume.pdf successfully uploaded Error: The field Please attach a copy of your transcript(s). is required', N)
+check('wdError: error after upload status kept', w1.startsWith('Error: The field') && !/successfully uploaded/.test(w1), w1)
+const w2 = _test.cleanWdError('Error - Page Error VPS|Start date is required Ahmad Bitar - Resume.pdf successfully uploaded', N)
+check('wdError: error before upload status kept', w2.includes('Error - Page Error VPS|Start date is required') && !/successfully uploaded/.test(w2), w2)
+const w3 = _test.cleanWdError('Error - Page Error VPS|Start date is required Ahmad Bitar - Resume.pdf successfully uploaded', none)
+check('wdError fallback: error before status kept', w3.includes('Start date is required') && !/successfully uploaded/.test(w3), w3)
+const w4 = _test.cleanWdError('Ahmad Bitar - Resume.pdf successfully uploaded Error: The field Please attach a copy of your transcript(s). is required', none)
+check('wdError fallback: error after status kept', w4.includes('Error: The field') && w4.includes('is required') && !/successfully uploaded/.test(w4), w4)
+check('wdError fallback: only upload status -> empty', _test.cleanWdError('Ahmad Bitar - Resume.pdf successfully uploaded', none) === '')
+check('wdError: unrelated text unchanged', _test.cleanWdError('Upload failed: file too large', N) === 'Upload failed: file too large')
 await b.close()
 console.log(bad ? `${bad} FAILED` : 'all passed')
 process.exit(bad ? 1 : 0)
