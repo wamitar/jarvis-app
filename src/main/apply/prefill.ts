@@ -1337,7 +1337,7 @@ async function attachFiles(fields: Located[], tailored: Tailored | null, res: Pr
       // Already on the page (Oracle keeps attachments from an earlier try): never a second copy.
       if ((await frame.locator('body').innerText().catch(() => '')).includes(extra.name)) { res.filled.push(`${short(f)}: ${extra.name} already attached`); continue }
       try {
-        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(extra.path)
+        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(noteUpload(extra.path))
         res.filled.push(`${short(f)}: attached ${extra.name}`)
         if (isCover) coverDone = true
         if (extra.kind === 'portfolio') portfolioDone = true
@@ -1346,12 +1346,12 @@ async function attachFiles(fields: Located[], tailored: Tailored | null, res: Pr
     }
     if (!isCover && !resumeDone && tailored?.pdfPath && (/resume|cv|curriculum|file-upload/i.test(key) || !/transcript|portfolio|other|additional/i.test(key))) {
       try {
-        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(tailored.pdfPath)
+        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(noteUpload(tailored.pdfPath))
         resumeDone = true; res.filled.push('Resume PDF attached')
       } catch (e) { res.skipped.push(`Resume upload (${(e as Error).message.split('\n')[0].slice(0, 60)})`) }
     } else if (isCover && !coverDone && tailored?.coverPdfPath) {
       try {
-        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(tailored.coverPdfPath)
+        await frame.locator(`[data-ih-idx="${f.idx}"]`).first().setInputFiles(noteUpload(tailored.coverPdfPath))
         coverDone = true; res.filled.push('Cover letter PDF attached')
       } catch (e) { res.skipped.push(`Cover letter upload (${(e as Error).message.split('\n')[0].slice(0, 60)})`) }
     } else if (isCover || /additional|other|attachment|supporting/i.test(key)) {
@@ -1364,7 +1364,7 @@ async function attachFiles(fields: Located[], tailored: Tailored | null, res: Pr
     if (box) {
       if ((await box.frame.locator('body').innerText().catch(() => '')).includes(portfolio.name)) { res.filled.push(`${short(box.f)}: ${portfolio.name} already attached`); return }
       try {
-        await box.frame.locator(`[data-ih-idx="${box.f.idx}"]`).first().setInputFiles(portfolio.path)
+        await box.frame.locator(`[data-ih-idx="${box.f.idx}"]`).first().setInputFiles(noteUpload(portfolio.path))
         res.filled.push(`${short(box.f)}: attached ${portfolio.name} (the form asks for a portfolio)`)
       } catch (e) { res.skipped.push(`${short(box.f)} (upload of ${portfolio.name} failed: ${(e as Error).message.split('\n')[0].slice(0, 60)})`) }
     }
@@ -1403,7 +1403,7 @@ async function attachSuccessFactorsFiles(p: Page, job: Job, tailored: Tailored |
       await box.locator('.addAttachments').first().click({ timeout: 5000 })
       const dialog = p.locator('[role="dialog"]').locator('visible=true').filter({ hasText: /upload from (device|computer)|select a source/i }).last()
       await dialog.waitFor({ state: 'visible', timeout: 8000 })
-      await dialog.locator('input[type="file"]').first().setInputFiles(file.path)
+      await dialog.locator('input[type="file"]').first().setInputFiles(noteUpload(file.path))
       // The box shows the file's name once the upload has finished.
       const shown = box.locator('[id$="_attachDownloadLabel"]:not(.displayNone)').filter({ hasText: fname.slice(0, 40) })
       await shown.first().waitFor({ state: 'visible', timeout: 30000 })
@@ -1430,12 +1430,16 @@ async function addSuccessFactorsEducation(p: Page, fields: Located[], res: Prefi
   return true
 }
 
+/** How many Work Experience / Education blocks the resume warrants on Workday (shared by adding and removing so they cannot drift). */
+const workdayKeep = (resume: Resume): { work: number; education: number } =>
+  ({ work: Math.min(resume.experience.length, 4), education: Math.min(resume.education.length, 2) })
+
 /** Workday "My Experience": add empty Work Experience / Education blocks when the page has none. */
 async function addWorkdayBlocks(p: Page, fields: Located[], resume: Resume, res: PrefillResult): Promise<boolean> {
   const have = (re: RegExp, lab: RegExp): number => fields.filter(x => re.test(x.f.section) && lab.test(x.f.label)).length
   const plan: [RegExp, RegExp, number, string][] = [
-    [/work experience/i, /job title/i, Math.min(resume.experience.length, 4), 'Work Experience'],
-    [/education/i, /school|university/i, Math.min(resume.education.length, 2), 'Education']
+    [/work experience/i, /job title/i, workdayKeep(resume).work, 'Work Experience'],
+    [/education/i, /school|university/i, workdayKeep(resume).education, 'Education']
   ]
   let added = false
   for (const [section, lab, count, name] of plan) {
@@ -1465,22 +1469,27 @@ async function addWorkdayBlocks(p: Page, fields: Located[], resume: Resume, res:
 /**
  * Workday's resume reader can leave extra, completely empty blocks ("Work Experience 3" with nothing in it) whose
  * required dates would stop the page. A person would delete them; so does the app (the last one first).
+ * Only blocks beyond the resume's entries are removed: Work Experience 1..keep.work and Education 1..keep.education
+ * stay even when empty, because the app fills them from the resume afterwards.
  */
-async function removeEmptyWorkdayBlocks(p: Page, _fields: Located[], res: PrefillResult): Promise<boolean> {
+async function removeEmptyWorkdayBlocks(p: Page, _fields: Located[], res: PrefillResult, keep: { work: number; education: number } = { work: 0, education: 0 }): Promise<boolean> {
   // Each block is a group labelled "Work Experience 3" (by aria-labelledby or its first heading-like line).
-  const empty = await p.evaluate(() => {
+  const empty = await p.evaluate((k: { work: number; education: number }) => {
     const NAME = /^(work experience|education|websites?|languages?|certifications?) \d+$/i
     const out: { name: string; n: number }[] = []
     for (const g of Array.from(document.querySelectorAll<HTMLElement>('[role="group"], fieldset, [data-automation-id$="Section"] > div'))) {
       const lb = g.getAttribute('aria-labelledby')
       const name = ((lb ? lb.split(/\s+/).map(i => document.getElementById(i)?.textContent || '').join(' ') : '') || g.querySelector('h3, h4, h5, legend, [role="heading"]')?.textContent || '').replace(/\s+/g, ' ').trim()
       if (!NAME.test(name) || out.some(o => o.name === name)) continue
+      const num = Number(name.match(/\d+$/)?.[0] || 0)
+      if (/^work/i.test(name) && num <= k.work) continue
+      if (/^education/i.test(name) && num <= k.education) continue
       const boxes = Array.from(g.querySelectorAll<HTMLInputElement>('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea'))
       if (boxes.length < 2 || boxes.some(b => (b.value || '').trim())) continue
       out.push({ name, n: Number(name.match(/\d+$/)?.[0] || 0) })
     }
     return out.sort((a, b) => b.n - a.n).map(o => o.name)
-  }).catch(() => [] as string[])
+  }, keep).catch(() => [] as string[])
   let removed = false
   for (const sec of empty) {
     const btn = p.locator(`button[aria-label="Delete ${sec}" i], button[aria-label^="Delete ${sec} " i]`)
@@ -1597,7 +1606,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
   if (await expand.isVisible().catch(() => false)) { await expand.click().catch(() => {}); await p.waitForTimeout(2500); res.filled.push('Opened all sections') }
   let fields = await collectAll(p)
   if (workday && /experience/i.test(label) && (await addWorkdayBlocks(p, fields, resume, res))) fields = await collectAll(p)
-  if (workday && /experience/i.test(label) && (await removeEmptyWorkdayBlocks(p, fields, res))) fields = await collectAll(p)
+  if (workday && /experience/i.test(label) && (await removeEmptyWorkdayBlocks(p, fields, res, workdayKeep(resume)))) fields = await collectAll(p)
   if (!workday && (await addSuccessFactorsEducation(p, fields, res))) fields = await collectAll(p)
   // Workday's own resume reader sometimes fills the field of study with a different discipline. Where the chosen
   // value does not match the major in the profile, it is removed so the right one is picked below.
@@ -1873,8 +1882,24 @@ async function chooseStart(p: Page, tailored: Tailored | null, res: PrefillResul
 }
 
 const pwVisible = (p: Page): Promise<boolean> => p.locator('input[type="password"]:visible').first().isVisible().catch(() => false)
+// Basenames of the files this app attached, so Workday's "<name> successfully uploaded" status can be removed exactly.
+const uploadedNames = new Set<string>()
+const noteUpload = (path: string): string => { const n = path.split(/[\\/]/).pop(); if (n) uploadedNames.add(n); return path }
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// Removes only the upload-status fragment from one alert text; the real error around it stays.
+const cleanWdError = (text: string, names: Iterable<string> = uploadedNames): string => {
+  let t = text.replace(/\s+/g, ' ')
+  // A whole entry that is only "<some file name> successfully uploaded" (a file the app did not attach this time).
+  if (/^[^|:]{0,80}\.(?:pdf|docx?|txt|rtf|html?)\s+successfully uploaded[.!]?\s*$/i.test(t.trim())) return ''
+  for (const n of names) if (n) t = t.replace(new RegExp(`${escRe(n)}\\s+successfully uploaded[.!]?`, 'gi'), ' ')
+  t = t.replace(/\S+\.(?:pdf|docx?|txt|rtf|html?)\s+successfully uploaded[.!]?/gi, ' ')
+    .replace(/\bsuccessfully uploaded[.!]?/gi, ' ')
+    .replace(/\bupload(?:ed)? (?:complete|successful)[.!]?/gi, ' ')
+  t = t.replace(/\s+/g, ' ').trim()
+  return /[\p{L}\p{N}]/u.test(t) ? t : ''
+}
 const wdError = async (p: Page): Promise<string> =>
-  (await p.locator(`${wd('errorMessage')}, ${wd('inputAlert')}, [role="alert"]`).allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 200)
+  (await p.locator(`${wd('errorMessage')}, ${wd('inputAlert')}, [role="alert"]`).allInnerTexts().catch(() => [] as string[])).map(t => cleanWdError(t)).filter(Boolean).join(' ').slice(0, 200)
 
 /** Switches Workday's account page from "Create Account" to "Sign In". */
 async function toSignIn(p: Page): Promise<void> {
@@ -2457,7 +2482,7 @@ export async function fillAgain(args: Args, hooks: WorkdayHooks): Promise<Prefil
 }
 
 /** For tests: fill whatever page is open, without the Workday walk. */
-export const _test = { removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
+export const _test = { cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
 
 /** A fresh tab in the application browser, for auto-apply. */
 async function newTab(profileDir: string, hidden = false): Promise<Page> {
