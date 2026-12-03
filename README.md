@@ -31,6 +31,19 @@ It uses the Claude Code sign-in on this Mac, so there is no API key and no extra
 
 `sh scripts/schedule.sh` installs a LaunchAgent (`local.jarvis.pipeline`) that starts the packaged app with `--scheduled-run` at 21:00 every day. Each run gets jobs, scores them, then auto-applies to every open job that has no auto-apply mark yet (jobs flagged before are left for you; no daily limit). If the app is open, that copy does the run; otherwise it starts without a window and quits afterwards. The Stop switch stops it. The result shows on the Status page and in `scheduled-runs.log` in the data folder. `sh scripts/schedule.sh now` starts a run at once; `sh scripts/schedule.sh remove` uninstalls it.
 
+## Nightly review (unattended)
+
+Every night at 22:15, after the 21:00 run, `scripts/nightly/nightly.sh` collects the jobs that were not submitted and, if there are any, runs Claude Code headless (Sonnet, capped at $5 a night via `--max-budget-usd`; change it with `JARVIS_NIGHTLY_BUDGET`) with the instructions in `scripts/nightly/PROMPT.md`.
+Claude sorts each failure (needs you, posting or site problem, repeatable app bug, or one-off) and fixes at most two repeatable bugs.
+Each fix is built by one agent and approved by three reviewer agents, with the typecheck and offline tests passing.
+The script then checks the night's commits itself (at most 3 commits and 300 lines, only app source and offline tests, typecheck and tests again) and pushes them, or undoes them all and keeps them as a patch.
+Jobs that failed because of a fixed bug are queued to be tried again.
+The app is rebuilt into `release-next/` and swapped in only while it is closed (checked hourly by `scripts/nightly/rebuild.sh`), never during the 21:00 run.
+The nightly run never closes or starts the app.
+The report is in `~/Library/Application Support/internship-hunter/nightly/<date>/report.md`, with a Mac notification.
+CAPTCHAs and account steps only a person can do are listed there.
+`sh scripts/nightly/install.sh` installs it. Also `remove`, `now`, `now --dry-run` and `status`.
+
 ## Limits
 
 - LinkedIn and Indeed are not searched (they do not allow it). Jobs from LinkedIn alert emails are applied on the employer's own site when it is found there; jobs only on LinkedIn (Easy Apply) are flagged for you. Otherwise use **Add a job by link** and paste the posting.
