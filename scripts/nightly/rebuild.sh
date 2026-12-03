@@ -50,7 +50,7 @@ can_swap() {
   local hm; hm=$((10#$(date +%H%M)))
   if [ "$hm" -ge 2040 ] && [ "$hm" -le 2210 ]; then CANT="run-window"; return 1; fi
   local busy raw src
-  raw=$(sqlite3 -readonly -cmd ".timeout 5000" "$DB" "SELECT value FROM kv WHERE key='lastScheduledRun';" 2>/dev/null); src=$?
+  raw=$(sqlite3 -cmd ".timeout 5000" "$DB" "SELECT value FROM kv WHERE key='lastScheduledRun';" 2>/dev/null); src=$?
   if [ "$src" != 0 ]; then CANT="db-read-error"; return 1; fi
   busy=$(printf '%s' "$raw" | python3 -I -c '
 import sys, json, datetime

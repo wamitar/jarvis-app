@@ -104,7 +104,7 @@ simple_exit() { # $1 = report text, $2 = "reviewed" when this counts as a comple
 # ---- 2. wait for the scheduled run ----
 # prints: <none|running|done> <startedAt|-> <targets|->
 sched_info() {
-  sqlite3 -readonly -cmd ".timeout 5000" "$DB" "SELECT value FROM kv WHERE key='lastScheduledRun';" 2>/dev/null | python3 -I -c '
+  sqlite3 -cmd ".timeout 5000" "$DB" "SELECT value FROM kv WHERE key='lastScheduledRun';" 2>/dev/null | python3 -I -c '
 import sys, json, datetime
 raw = sys.stdin.read().strip()
 try: d = json.loads(raw)
@@ -262,7 +262,7 @@ rm -rf "$OUT/shots"; mkdir -p "$OUT/shots"
 python3 -I - "$DB" "$EVID" "$OUT/shots" "$CLASSDIR" <<'PY' >>"$LOG" 2>&1
 import sys, json, sqlite3, os, re, shutil, subprocess, datetime
 db, out, shots, classdir = sys.argv[1:5]
-c = sqlite3.connect('file:%s?mode=ro' % db, uri=True, timeout=10)
+c = sqlite3.connect(db, timeout=10)  # not read-only: that cannot open the DB once the app has quit (no -wal/-shm files)
 def kv(k):
     r = c.execute("SELECT value FROM kv WHERE key=?", (k,)).fetchone()
     try: return json.loads(r[0]) if r else None
@@ -446,7 +446,7 @@ api_all = re.compile(r"child_process|execSync|spawn\(|require\(['\"](?:node:)?ne
 api_scripts = re.compile(r'homedir\(\)')
 vals = {}
 try:
-    c = sqlite3.connect('file:%s?mode=ro' % dbpath, uri=True, timeout=10)
+    c = sqlite3.connect(dbpath, timeout=10)  # see above
     def kv(k):
         r = c.execute("SELECT value FROM kv WHERE key=?", (k,)).fetchone()
         return json.loads(r[0]) if r else None
