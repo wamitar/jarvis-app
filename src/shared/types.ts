@@ -91,6 +91,7 @@ export interface AutoApplyResult {
   tag?: FlagTag          // category of a flag; derived from reason when absent
   questions?: string[]   // required questions the app could not answer, word for word, so the user can answer them once
   notes?: { q: string; a: string; why: string }[]   // best-guess answers the app gave, for the user to check
+  retry?: boolean        // a passing glitch: the next scheduled run tries this job once more (see flagAction)
 }
 
 /** What the app is doing right now (sidebar status light). */
