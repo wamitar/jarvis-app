@@ -51,28 +51,46 @@ const meta = (html: string): string => [html.match(/<title[^>]*>([^<]*)/i)?.[1],
  * Checks a candidate link: loads it and confirms it is this job on the employer's site. Returns the posting, or the
  * reason it was turned down.
  */
-export async function verifyPosting(url: string, job: { title: string; company: string }): Promise<EmployerPosting | string> {
+// `render`: when the plain page is thin or blocked, also look at it in a hidden window (LinkedIn lookups only; the
+// regular closed-posting recheck stays on plain loads so refreshes stay quick).
+export async function verifyPosting(url: string, job: { title: string; company: string }, opts: { render?: boolean } = {}): Promise<EmployerPosting | string> {
   // The English page when the link is to another language's copy (".../global/de/job/...").
   const en = url.replace(/\/(de|fr|es|it|pt|nl|pl|ja|zh|ko|de-de|fr-fr|fr-ca|es-es|pt-br)(\/|$)/i, '/en$2')
-  if (en !== url) { const r = await verifyOne(en, job); if (typeof r !== 'string' || /closed/.test(r)) return r }
-  return verifyOne(url, job)
+  if (en !== url) { const r = await verifyOne(en, job, opts); if (typeof r !== 'string' || /closed/.test(r)) return r }
+  return verifyOne(url, job, opts)
 }
-async function verifyOne(url: string, job: { title: string; company: string }): Promise<EmployerPosting | string> {
+async function verifyOne(url: string, job: { title: string; company: string }, opts: { render?: boolean } = {}): Promise<EmployerPosting | string> {
   if (!/^https:\/\//i.test(url)) return 'not an https link'
   if (isCopySite(url)) return 'a job board or LinkedIn, not the employer'
   if (/\.myworkdayjobs\.com$/i.test(new URL(url).hostname)) { const w = await verifyWorkday(url, job); if (w !== null) return w }
   const r = await siteFetch(url, { redirect: 'follow', signal: AbortSignal.timeout(20_000), headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'accept-language': 'en-US,en;q=0.9' } }).catch(() => null)
-  if (!r) return 'the page did not load'
+  if (!r) return (opts.render ? await loadedCheck(url, job) : null) ?? 'the page did not load'
   if (r.status === 429) return 'the site is limiting requests right now (rate limited)'
   if (r.status >= 400 && r.status !== 403) return `the page answered ${r.status}`
   const final = r.url || url
   if (isCopySite(final)) return 'it redirects to a job board'
   const html = r.status === 403 ? '' : await r.text().catch(() => '')
   const text = pageText(html)
-  if (CLOSED.test(text.slice(0, 20000))) return 'the posting says it is closed'
+  const title = (html.match(/<meta[^>]+og:title[^>]+content="([^"]*)"/i)?.[1] || html.match(/<title[^>]*>([^<]*)/i)?.[1] || job.title).replace(/\s+/g, ' ').trim()
+  const plain = judgePage(job, final, meta(html), text, title)
+  // A thin or blocked page may just be built by script: look at it the way a browser would, then run the same checks.
+  if (typeof plain === 'string' && plain.startsWith("the page does not show this job's title") && text.length < 600 && opts.render) return (await loadedCheck(url, job)) ?? plain
+  return plain
+}
+
+/**
+ * The checks every candidate page must pass, on whatever text of it was read: not closed, shows this job's title,
+ * looks like the company's. Returns the posting, or the reason it was turned down.
+ */
+function judgePage(job: { title: string; company: string }, final: string, metaText: string, text: string, title: string, rendered?: { titleSeen: string; closedOk: boolean }): EmployerPosting | string {
+  // A rendered page's "closed" message only counts when the page is this job (its heading or address shows the title):
+  // script-built careers sites often answer 200 with a "page not found" screen for a wrong link.
+  const closedOk = !rendered || (rendered.closedOk && titleCover(job.title, rendered.titleSeen) >= 0.8)
+  if (closedOk && CLOSED.test(text.slice(0, 20000))) return 'the posting says it is closed'
   let path = final; try { path = decodeURIComponent(final) } catch { /* keep */ }
-  const seen = `${meta(html)} ${path.replace(/[-_/+.%?=&]+/g, ' ')} ${text.slice(0, 60000)}`
-  const cover = titleCover(job.title, seen)
+  const seen = `${metaText} ${path.replace(/[-_/+.%?=&]+/g, ' ')} ${text.slice(0, 60000)}`
+  // A rendered page must show the title in its own heading or address, so a listing or search page does not pass.
+  const cover = titleCover(job.title, rendered ? rendered.titleSeen : seen)
   const host = new URL(final).hostname.replace(/[^a-z0-9]/gi, '').toLowerCase()
   const co = companyTokens(job.company)
   // Short tokens ("sc" for S&C) only count in the site's own address; on the page the fuller name must appear.
@@ -80,11 +98,81 @@ async function verifyOne(url: string, job: { title: string; company: string }): 
   const flatPath = path.toLowerCase().replace(/[^a-z0-9]/g, '')
   const companyOk = co.some(t => (t.length >= 3 && (host.includes(t) || flatPath.includes(t) || flat.includes(t))) || (t.length < 3 && host.startsWith(t)))
   // Script-built pages (Workday, Eightfold) show little text to a plain fetch: their link and title must carry the match.
-  const need = text.length < 600 ? 0.75 : 0.8
+  const need = rendered ? 0.8 : text.length < 600 ? 0.75 : 0.8
   if (cover < need) return `the page does not show this job's title (${Math.round(cover * 100)}% of its words)`
   if (!companyOk) return `the page does not look like ${job.company}'s`
-  const title = (html.match(/<meta[^>]+og:title[^>]+content="([^"]*)"/i)?.[1] || html.match(/<title[^>]*>([^<]*)/i)?.[1] || job.title).replace(/\s+/g, ' ').trim()
   return { url: final, title, description: text.length >= 600 ? text.slice(0, 20000) : '' }
+}
+
+/** Loads the page in a hidden window and runs the checks on what it shows. Null when no window could be used. */
+async function loadedCheck(url: string, job: { title: string; company: string }): Promise<EmployerPosting | string | null> {
+  const page = await renderedPage(url)
+  if (!page) return null
+  if (isCopySite(page.url)) return 'it redirects to a job board'
+  if (page.status >= 400) return `the page answered ${page.status} (after loading the page)`
+  const text = page.text.replace(/\s+/g, ' ').trim()
+  let path = page.url; try { path = decodeURIComponent(page.url) } catch { /* keep */ }
+  const titleSeen = `${page.title} ${page.heading} ${path.replace(/[-_/+.%?=&]+/g, ' ')}`
+  const res = judgePage(job, page.url, page.title, text, page.title.replace(/\s+/g, ' ').trim() || job.title, { titleSeen, closedOk: page.status >= 200 && page.status < 300 })
+  if (typeof res !== 'string') return res
+  return `${res} (after loading the page)`
+}
+
+/**
+ * Opens a page in a hidden browser window (its own empty, in-memory session: not the apply browser's) and returns what
+ * it shows once its scripts have run. Only reads: nothing is clicked or filled in, and robot checks are not got past
+ * (such a page simply fails the title check). Null when no window can be used (no Electron, app not ready) or the page
+ * did not load. Never throws.
+ */
+export async function renderedPage(url: string): Promise<{ url: string; title: string; heading: string; text: string; status: number } | null> {
+  // Outside the app (plain node scripts) there is no window to use; importing 'electron' there would fetch its binary.
+  if (!process.versions.electron) return null
+  type Win = import('electron').BrowserWindow
+  let win: Win | null = null
+  let timer: NodeJS.Timeout | undefined
+  const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+  const work = async (): Promise<{ url: string; title: string; heading: string; text: string; status: number } | null> => {
+    // Loaded here, not at the top, because plain node scripts import this file too.
+    const el = await import('electron') as unknown as { app?: { isReady(): boolean }; BrowserWindow?: typeof import('electron').BrowserWindow; default?: { app?: { isReady(): boolean }; BrowserWindow?: typeof import('electron').BrowserWindow } }
+    const app = el.app ?? el.default?.app
+    const BW = el.BrowserWindow ?? el.default?.BrowserWindow
+    if (!app || !BW || !app.isReady()) return null
+    // A fresh in-memory session for each look (no "persist:"), so nothing is kept and handlers never pile up.
+    const partition = `linkedin-verify-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    win = new BW({ show: false, width: 1280, height: 900, webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, images: false } })
+    const wc = win.webContents
+    wc.setAudioMuted(true)
+    wc.setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+    wc.session.setPermissionRequestHandler((_w, _p, cb) => cb(false))
+    wc.session.setPermissionCheckHandler(() => false)
+    wc.session.on('will-download', e => e.preventDefault())
+    let status = 0
+    wc.on('did-navigate', (_e, _u, code) => { status = code })
+    wc.on('did-fail-load', (_e, _c, _d, _u, isMain) => { if (isMain && !status) status = 599 })
+    await wc.loadURL(url)
+    // Each script call is bounded, since a dialog or hung page can leave one waiting forever.
+    const run = <T,>(code: string, fallback: T): Promise<T> => Promise.race([wc.executeJavaScript(code).catch(() => fallback) as Promise<T>, sleep(5_000).then(() => fallback)])
+    // Give the page's scripts a moment: wait until it shows a fair amount of text or stops growing.
+    let last = -1
+    for (let i = 0; i < 16; i++) {
+      const n = Number(await run<number>('document.body ? document.body.innerText.length : 0', 0)) || 0
+      if (n > 600 || (n > 0 && n === last)) break
+      last = n
+      await sleep(500)
+    }
+    const got = await run<{ title?: string; heading?: string; text?: string }>('({ title: document.title || "", heading: (document.querySelector("h1") || {}).innerText || "", text: document.body ? document.body.innerText.slice(0, 60000) : "" })', {})
+    return { url: wc.getURL() || url, title: String(got?.title || ''), heading: String(got?.heading || ''), text: String(got?.text || ''), status }
+  }
+  try {
+    // One deadline over the whole look; on timeout the window is destroyed below.
+    return await Promise.race([work(), new Promise<null>(r => { timer = setTimeout(() => r(null), 40_000) })])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    try { const w = win as Win | null; if (w && !w.isDestroyed()) w.destroy() } catch { /* already gone */ }
+  }
 }
 
 /**
@@ -122,14 +210,20 @@ async function verifyWorkday(url: string, job: { title: string; company: string 
  * (Easy Apply only, closed, nothing trustworthy).
  */
 export async function findEmployerPosting(job: { title: string; company: string; location: string }, model = 'sonnet'): Promise<EmployerPosting | string> {
+  const r = await findEmployerPostingDetailed(job, model)
+  return 'why' in r ? r.why : r
+}
+/** A lookup that found nothing: the reason, and the link the AI offered when it offered one. */
+interface Miss { why: string; tried?: string }
+async function findEmployerPostingDetailed(job: { title: string; company: string; location: string }, model = 'sonnet'): Promise<EmployerPosting | Miss> {
   // The chosen AI first; if it finds nothing usable (not "closed"), the other AI's search often turns it up.
   const first = await searchOnce(job, model)
-  if (typeof first !== 'string' || /closed|easy apply/i.test(first) || !otherAiFound()) return first
+  if (!('why' in first) || /closed|easy apply/i.test(first.why) || !otherAiFound()) return first
   const second = await searchOnce(job, model, true)
-  return typeof second === 'string' ? first : second
+  return 'why' in second ? first : second
 }
 
-async function searchOnce(job: { title: string; company: string; location: string }, model: string, other = false): Promise<EmployerPosting | string> {
+async function searchOnce(job: { title: string; company: string; location: string }, model: string, other = false): Promise<EmployerPosting | Miss> {
   const prompt = `Find where to apply for this job directly on the employer's own careers site, using web search.
 
 <job>
@@ -149,15 +243,17 @@ If the job is only on LinkedIn (Easy Apply) or you cannot find it on the employe
 
 Reply with JSON only: {"url": "<link or null>", "foundTitle": "<the title as the employer's page shows it>", "why": "<if no link: easy apply only / closed / not found>"}`
   let reply: { url?: string | null; foundTitle?: string; why?: string }
-  try { reply = await askJson(prompt, { model, timeoutMs: 300_000, web: true, other }) } catch (e) { return `the search failed (${(e as Error).message.slice(0, 120)})` }
-  if (!reply?.url) return reply?.why ? `not found on the employer's site (${reply.why.slice(0, 120)})` : "not found on the employer's site"
-  return verifyPosting(String(reply.url).trim(), job)
+  try { reply = await askJson(prompt, { model, timeoutMs: 300_000, web: true, other }) } catch (e) { return { why: `the search failed (${(e as Error).message.slice(0, 120)})` } }
+  if (!reply?.url) return { why: reply?.why ? `not found on the employer's site (${reply.why.slice(0, 120)})` : "not found on the employer's site" }
+  const tried = String(reply.url).trim()
+  const v = await verifyPosting(tried, job, { render: true })
+  return typeof v === 'string' ? { why: v, tried } : v
 }
 
 /** True when a lookup's reason says the posting is closed (the employer page or the AI's search said so). */
 export const saysClosed = (why: string): boolean => /\bclosed\b|expired|no longer (available|accepting|open)|filled/i.test(why) && !/\/\s*closed\s*\//i.test(why) // not the prompt's "a / closed / b" echoed back
 
-export interface LookupRecord { url: string | null; why: string; at: number }
+export interface LookupRecord { url: string | null; why: string; at: number; tried?: string }
 const KEY = 'linkedinEmployer'
 export const lookups = (): Record<string, LookupRecord> => db.kvGet<Record<string, LookupRecord>>(KEY, {})
 const stillOnLinkedIn = (j: { applyUrl: string; url: string }): boolean => /linkedin\.com/i.test(j.applyUrl || j.url)
@@ -175,8 +271,9 @@ export async function resolveStored(jobId: string, retryAfter = 3 * 86400_000): 
   // A site that was only busy (rate limited) is tried again after an hour, not days.
   const wait = prev && /rate limited|search failed|answered 429/.test(prev.why) ? 3600_000 : retryAfter
   if (prev && !prev.url && Date.now() - prev.at < wait) return false
-  const r = await findEmployerPosting({ title: job.title, company: job.company, location: job.location })
-  const rec: LookupRecord = typeof r === 'string' ? { url: null, why: r, at: Date.now() } : { url: r.url, why: '', at: Date.now() }
+  const found = await findEmployerPostingDetailed({ title: job.title, company: job.company, location: job.location })
+  const r: EmployerPosting | string = 'why' in found ? found.why : found
+  const rec: LookupRecord = 'why' in found ? { url: null, why: found.why, at: Date.now(), ...(found.tried ? { tried: found.tried } : {}) } : { url: found.url, why: '', at: Date.now() }
   db.kvSet(KEY, { ...lookups(), [jobId]: rec })
   // The employer's posting may already be in the list (read from its careers site, or another alert for the same job).
   if (typeof r !== 'string') { const dup = db.otherWithPosting(r.url, jobId); if (dup) { db.hideDuplicate(jobId, dup); return false } }
