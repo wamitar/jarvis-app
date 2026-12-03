@@ -1,0 +1,246 @@
+#!/bin/bash
+# Builds origin/main in a clean worktree whenever fixes are pending, and swaps the built app in only while it is
+# safe (app closed, outside the 21:00 run window). Never kills, quits or launches the app.
+set -uo pipefail
+export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+DATA="$HOME/Library/Application Support/internship-hunter"
+DB="$DATA/internship-hunter.db"
+N="$DATA/nightly"
+PENDING="$N/rebuild-pending"
+RETRYQ="$N/retry-pending.txt"
+NIGHTLOCK="$N/.lock"
+LOCK="$N/.rebuild-lock"
+BT="$N/build"
+LOG="$N/rebuild.log"
+BUILT_SHA="$N/built-sha"
+BUILT_APP="$N/built-app"
+NOTIFIED="$N/notified-sha"
+INSTALLED="$N/installed-sha"
+BUILD_FAILED="$N/build-failed"
+
+[ -e "$PENDING" ] || exit 0
+mkdir -p "$N"
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
+notify() {
+  local msg; msg=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  osascript -e "display notification \"$msg\" with title \"J.A.R.V.I.S.\"" >/dev/null 2>&1 || true
+}
+app_open() { pgrep -f 'J.A.R.V.I.S.app/Contents/MacOS/J.A.R.V.I.S' >/dev/null 2>&1; }
+nightly_running() { [ -d "$NIGHTLOCK" ] && [ -z "$(find "$NIGHTLOCK" -maxdepth 0 -mmin +480 2>/dev/null)" ]; }
+
+# Exit quietly while a nightly review is running.
+if nightly_running; then exit 0; fi
+
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
+    log "removing stale rebuild lock"; rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || exit 0
+  else
+    exit 0
+  fi
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+# Why we cannot swap right now (prints a reason and returns 1), or returns 0 when it is safe.
+CANT=""
+can_swap() {
+  CANT=""
+  if app_open; then CANT="app-open"; return 1; fi
+  local hm; hm=$((10#$(date +%H%M)))
+  if [ "$hm" -ge 2040 ] && [ "$hm" -le 2210 ]; then CANT="run-window"; return 1; fi
+  local busy raw src
+  raw=$(sqlite3 -readonly -cmd ".timeout 5000" "$DB" "SELECT value FROM kv WHERE key='lastScheduledRun';" 2>/dev/null); src=$?
+  if [ "$src" != 0 ]; then CANT="db-read-error"; return 1; fi
+  busy=$(printf '%s' "$raw" | python3 -I -c '
+import sys, json, datetime
+raw = sys.stdin.read().strip()
+if not raw: print("no"); sys.exit()
+try: d = json.loads(raw)
+except Exception: print("yes"); sys.exit()
+s = d.get("startedAt")
+try:
+    t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if t.tzinfo is None: t = t.astimezone()
+    age = (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds()
+except Exception: print("yes"); sys.exit()
+print("yes" if not d.get("endedAt") and age < 6*3600 else "no")
+')
+  if [ "$busy" != "no" ]; then CANT="run-in-progress-or-unreadable"; return 1; fi
+  if nightly_running; then CANT="nightly-running"; return 1; fi
+  return 0
+}
+
+run_capped() { # secs log cmd...  (own process group, killed whole on timeout)
+  local secs="$1" lg="$2"; shift 2
+  perl -e 'setpgrp(0,0); exec @ARGV or exit 127' "$@" < /dev/null > "$lg" 2>&1 &
+  local pid=$! rc end=$((SECONDS + secs))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      kill -TERM -- -"$pid" 2>/dev/null; sleep 15; kill -KILL -- -"$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null; return 124
+    fi
+    sleep 5
+  done
+  wait "$pid"; rc=$?
+  kill -TERM -- -"$pid" 2>/dev/null
+  return "$rc"
+}
+
+cd "$REPO" || exit 0
+run_capped 120 "$N/fetch.log" git fetch origin; FRC=$?
+cat "$N/fetch.log" >> "$LOG" 2>/dev/null
+[ "$FRC" = 0 ] || { log "git fetch failed or timed out (rc=$FRC); will try later"; exit 0; }
+SHA=$(git rev-parse origin/main) || exit 0
+SHORT=$(git rev-parse --short origin/main)
+
+# preflight: origin/main must carry the night scripts and every file the test script names
+testfiles_py() {
+  python3 -I -c 'import sys, json, re
+d = json.load(sys.stdin)
+print("\n".join(sorted(set(re.findall(r"scripts/[A-Za-z0-9_./-]+[.](?:ts|mjs)", d["scripts"]["test"])))))'
+}
+preflight() {
+  git cat-file -e origin/main:scripts/nightly/classify.ts 2>/dev/null || { echo "scripts/nightly/classify.ts is not on origin/main"; return 1; }
+  local files f
+  files=$(git show origin/main:package.json 2>/dev/null | testfiles_py) || { echo "cannot read the test script of package.json on origin/main"; return 1; }
+  [ -n "$files" ] || { echo "package.json on origin/main names no test files"; return 1; }
+  while IFS= read -r f; do
+    git cat-file -e "origin/main:$f" 2>/dev/null || { echo "test file $f is missing on origin/main"; return 1; }
+  done <<< "$files"
+  return 0
+}
+PF=$(preflight); PFRC=$?
+if [ "$PFRC" != 0 ]; then log "preflight failed, not building or installing: ${PF:-preflight error (rc=$PFRC)}"; exit 0; fi
+
+# ---- build (the app being open does not matter for building) ----
+NEED_BUILD=0
+if [ "$(cat "$BUILT_SHA" 2>/dev/null)" != "$SHA" ]; then NEED_BUILD=1; fi
+# built before, but the built app is gone and was never installed (a swap went wrong): build again
+if [ "$NEED_BUILD" = 0 ] && [ "$(cat "$INSTALLED" 2>/dev/null)" != "$SHA" ] && { [ ! -f "$BUILT_APP" ] || [ ! -d "$(cat "$BUILT_APP")/J.A.R.V.I.S.app" ]; }; then NEED_BUILD=1; fi
+if [ "$NEED_BUILD" = 1 ] && [ -f "$BUILD_FAILED" ]; then
+  read -r FSHA FEPOCH < "$BUILD_FAILED"
+  if [ "$FSHA" = "$SHA" ] && [ $(( $(date +%s) - ${FEPOCH:-0} )) -lt 21600 ]; then log "build of $SHORT failed recently; not retrying for 6 hours"; exit 0; fi
+fi
+if [ "$NEED_BUILD" = 1 ]; then
+  log "building $SHORT in $BT"
+  if [ ! -e "$BT/.git" ] || ! git -C "$BT" rev-parse --git-dir >/dev/null 2>&1; then
+    [ -e "$BT" ] && case "$BT" in */nightly/build) rm -rf "$BT" ;; esac
+    git worktree prune >>"$LOG" 2>&1
+    git worktree add --detach "$BT" origin/main >>"$LOG" 2>&1 || { log "could not create build worktree"; exit 0; }
+  else
+    { git -C "$BT" checkout --detach -f origin/main && git -C "$BT" reset --hard origin/main \
+        && git -C "$BT" clean -fdx -e node_modules; } >>"$LOG" 2>&1 || { log "could not reset build worktree"; exit 0; }
+  fi
+  [ -e "$BT/node_modules" ] || [ -L "$BT/node_modules" ] || ln -s "$REPO/node_modules" "$BT/node_modules"
+  rm -f "$BUILT_SHA" "$BUILT_APP"
+  cd "$BT" || exit 0
+  run_capped 1800 "$N/build-out.log" bash -c 'npm run build && npx electron-builder --mac dir --config.directories.output="$1"' _ "$BT/release-next"
+  BRC=$?
+  cat "$N/build-out.log" >> "$LOG" 2>/dev/null
+  if [ "$BRC" -ne 0 ]; then
+    log "build failed or timed out (exit $BRC); keeping pending, current app untouched"
+    printf '%s %s\n' "$SHA" "$(date +%s)" > "$BUILD_FAILED"; exit 0
+  fi
+  NEWAPP=""
+  for d in mac-arm64 mac; do
+    [ -d "$BT/release-next/$d/J.A.R.V.I.S.app" ] && { NEWAPP="$BT/release-next/$d"; break; }
+  done
+  [ -n "$NEWAPP" ] || { log "no built app found in release-next; keeping pending"; printf '%s %s\n' "$SHA" "$(date +%s)" > "$BUILD_FAILED"; exit 0; }
+  rm -f "$BUILD_FAILED"
+  printf '%s\n' "$NEWAPP" > "$BUILT_APP"
+  printf '%s\n' "$SHA" > "$BUILT_SHA"
+  log "built $SHORT: $NEWAPP"
+  cd "$REPO" || exit 0
+fi
+
+apply_py() {
+  python3 -I - "$@" <<'PY'
+import sys, json, sqlite3, datetime
+db, qf = sys.argv[1], sys.argv[2]
+ids = []
+for l in open(qf, errors='replace'):
+    s = l.strip()
+    if s and s not in ids: ids.append(s)
+day = datetime.date.today().isoformat()
+c = sqlite3.connect(db, timeout=30, isolation_level=None)
+c.execute("PRAGMA busy_timeout=30000")
+marks = back = 0
+try:
+    c.execute("BEGIN IMMEDIATE")
+    r = c.execute("SELECT value FROM kv WHERE key='autoApply'").fetchone()
+    if r:
+        d = json.loads(r[0])
+        for i in ids:
+            e = d.get(i)
+            if isinstance(e, dict) and e.get('outcome') != 'applied':
+                del d[i]; marks += 1
+        c.execute("UPDATE kv SET value=? WHERE key='autoApply'", (json.dumps(d),))
+    for i in ids:
+        row = c.execute("SELECT status, notes FROM jobs WHERE id=?", (i,)).fetchone()
+        if row and row[0] == 'hidden' and 'Removed automatically' in (row[1] or ''):
+            has = c.execute("SELECT 1 FROM tailored WHERE job_id=?", (i,)).fetchone()
+            note = ((row[1] + '\n') if row[1] else '') + 'Back in the list after a fix (%s)' % day
+            c.execute("UPDATE jobs SET status=?, notes=? WHERE id=?", ('tailored' if has else 'new', note, i))
+            back += 1
+    c.execute("COMMIT")
+except Exception as ex:
+    try: c.execute("ROLLBACK")
+    except Exception: pass
+    print('failed: %s' % ex); sys.exit(1)
+print('%d marks cleared, %d jobs back in the list' % (marks, back))
+PY
+}
+
+finalize() { # apply the queued fresh-try ids to the DB, then clear pending
+  if [ -s "$RETRYQ" ]; then
+    if ! can_swap; then log "retries stay queued until the app is closed and no run is going ($CANT)"; return 1; fi
+    local bk="$N/db-before-retry-$(date +%s).db"
+    if sqlite3 -cmd ".timeout 30000" "$DB" ".backup '$bk'" >>"$LOG" 2>&1 && [ -s "$bk" ]; then
+      RES=$(apply_py "$DB" "$RETRYQ" 2>>"$LOG")
+      if [ $? -ne 0 ]; then log "retry apply failed: $RES; will retry next time"; return 1; fi
+      log "retries applied: $RES"
+      ls -1t "$N"/db-before-retry-*.db 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f "$old"; done
+    else
+      log "DB backup failed; not applying retries yet"; return 1
+    fi
+  fi
+  : > "$RETRYQ" 2>/dev/null; rm -f "$RETRYQ"
+  rm -f "$PENDING"
+  return 0
+}
+
+# ---- swap ----
+if [ -f "$BUILT_APP" ] && [ -d "$(cat "$BUILT_APP")/J.A.R.V.I.S.app" ]; then
+  NEW=$(cat "$BUILT_APP")
+  if ! can_swap; then
+    log "built $SHORT but cannot install now ($CANT)"
+    if [ "$CANT" = "app-open" ] && [ "$(cat "$NOTIFIED" 2>/dev/null)" != "$SHA" ]; then
+      notify "Fixes are ready: quit and reopen J.A.R.V.I.S. to use them."
+      printf '%s\n' "$SHA" > "$NOTIFIED"
+    fi
+    exit 0
+  fi
+  TARGET=""
+  for d in mac-arm64 mac; do [ -d "$REPO/release/$d" ] && { TARGET="$REPO/release/$d"; break; }; done
+  [ -n "$TARGET" ] || TARGET="$REPO/release/$(basename "$NEW")"
+  mkdir -p "$REPO/release"
+  # re-check immediately before the moves
+  if ! can_swap; then log "conditions changed ($CANT); not installing now"; exit 0; fi
+  rm -rf "$TARGET.old" "$REPO"/release/mac.old-* "$REPO"/release/mac-arm64.old-*
+  if [ -d "$TARGET" ] && ! mv "$TARGET" "$TARGET.old"; then log "could not move the old app aside; not installing"; exit 0; fi
+  if ! mv "$NEW" "$TARGET"; then
+    log "swap failed; restoring the old app"
+    [ -d "$TARGET.old" ] && mv "$TARGET.old" "$TARGET"
+    exit 0
+  fi
+  rm -f "$BUILT_APP"
+  printf '%s\n' "$SHA" > "$INSTALLED"
+  rm -rf "$BT/release-next"
+  log "installed $SHORT into $TARGET (previous app kept as $TARGET.old)"
+  if finalize; then notify "J.A.R.V.I.S. updated to $SHORT"; fi
+elif [ "$(cat "$INSTALLED" 2>/dev/null)" = "$SHA" ]; then
+  # already installed earlier: only the queued retries (if any) are left to apply (guarded inside finalize)
+  finalize || true
+fi
+exit 0
