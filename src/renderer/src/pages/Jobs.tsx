@@ -7,6 +7,7 @@ import { diffWordsWithSpace } from 'diff'
 import type { AppState } from '../../../shared/api'
 import type { AutoApplyResult, Job, JobStatus, PrefillResult, Resume, Tailored } from '../../../shared/types'
 import { resumeToText } from '../../../shared/types'
+import { FLAG_TAG_LABEL, flagTag } from '../../../shared/flags'
 import { ResumeEditor } from '../components/ResumeEditor'
 import { errText, type PageId, type Toast } from '../App'
 import { STATUS_LABEL } from './Tracker'
@@ -166,7 +167,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
                 onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected(j.id) } }}>
                 {!noScores && <div className={'score' + scoreClass(j.score)}>{j.score ?? '–'}</div>}
                 <div><div className="t">{j.title}</div><div className="c">{j.company} · {j.location || 'Location not given'}</div>
-                  <div style={{ marginTop: 4 }}><span className="pill">{REGION_LABEL[j.region]}</span>{j.status !== 'new' && <span className="pill accent">{STATUS_LABEL[j.status]}</span>}{(auto[j.id]?.outcome === 'flagged' || auto[j.id]?.outcome === 'dryrun') && <span className="pill flag" title={auto[j.id].reason}>Flagged: {auto[j.id].reason.slice(0, 40)}</span>}</div></div>
+                  <div style={{ marginTop: 4 }}><span className="pill">{REGION_LABEL[j.region]}</span>{j.status !== 'new' && <span className="pill accent">{STATUS_LABEL[j.status]}</span>}{(auto[j.id]?.outcome === 'flagged' || auto[j.id]?.outcome === 'dryrun') && <span className="pill flag" title={auto[j.id].reason}>{auto[j.id].outcome === 'flagged' && flagTag(auto[j.id]) !== 'other' ? FLAG_TAG_LABEL[flagTag(auto[j.id])] : 'Flagged: ' + auto[j.id].reason.slice(0, 40)}</span>}</div></div>
                 <div className="acts">
                   {j.status === 'hidden'
                     ? <button className="icon ok" title="Bring back" aria-label={`Bring back ${j.title}`} onClick={e => quick(e, j, 'new')}>↩</button>
