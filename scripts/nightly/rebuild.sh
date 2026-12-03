@@ -132,7 +132,19 @@ if [ "$NEED_BUILD" = 1 ]; then
     { git -C "$BT" checkout --detach -f origin/main && git -C "$BT" reset --hard origin/main \
         && git -C "$BT" clean -fdx -e node_modules; } >>"$LOG" 2>&1 || { log "could not reset build worktree"; exit 0; }
   fi
-  [ -e "$BT/node_modules" ] || [ -L "$BT/node_modules" ] || ln -s "$REPO/node_modules" "$BT/node_modules"
+  # The build needs a real node_modules: electron-builder leaves out every package it cannot resolve through a
+  # symlink (a build from a linked folder had 170 of 181 packages missing). Use an APFS clone of the user's copy
+  # (instant, no extra space), refreshed whenever the user's packages change; fall back to npm ci if the lock differs.
+  [ -L "$BT/node_modules" ] && rm -f "$BT/node_modules"
+  if [ ! -d "$BT/node_modules" ] || ! cmp -s "$BT/node_modules/.package-lock.json" "$REPO/node_modules/.package-lock.json"; then
+    case "$BT" in */nightly/build) rm -rf "$BT/node_modules" ;; esac
+    cp -cR "$REPO/node_modules" "$BT/node_modules" >>"$LOG" 2>&1 || cp -R "$REPO/node_modules" "$BT/node_modules" >>"$LOG" 2>&1 \
+      || { log "could not copy node_modules into the build worktree"; exit 0; }
+  fi
+  if ! cmp -s "$BT/package-lock.json" "$REPO/package-lock.json"; then
+    log "package-lock.json on origin/main differs from the local one: running npm ci in the build worktree"
+    (cd "$BT" && run_capped 900 "$N/npm-ci.log" npm ci) || { log "npm ci failed; keeping pending"; printf '%s %s\n' "$SHA" "$(date +%s)" > "$BUILD_FAILED"; exit 0; }
+  fi
   rm -f "$BUILT_SHA" "$BUILT_APP"
   cd "$BT" || exit 0
   run_capped 1800 "$N/build-out.log" bash -c 'npm run build && npx electron-builder --mac dir --config.directories.output="$1"' _ "$BT/release-next"
@@ -147,6 +159,12 @@ if [ "$NEED_BUILD" = 1 ]; then
     [ -d "$BT/release-next/$d/J.A.R.V.I.S.app" ] && { NEWAPP="$BT/release-next/$d"; break; }
   done
   [ -n "$NEWAPP" ] || { log "no built app found in release-next; keeping pending"; printf '%s %s\n' "$SHA" "$(date +%s)" > "$BUILD_FAILED"; exit 0; }
+  # Never keep a build that is missing production packages (it would break Excel export, PDF reading, ...).
+  if ! DEPS=$(node "$BT/scripts/nightly/depcheck.cjs" "$BT" "$NEWAPP/J.A.R.V.I.S.app/Contents/Resources/app.asar" 2>&1); then
+    log "built app is incomplete, not installing: ${DEPS:-dependency check failed}"
+    printf '%s %s\n' "$SHA" "$(date +%s)" > "$BUILD_FAILED"; exit 0
+  fi
+  log "dependency check: $DEPS"
   rm -f "$BUILD_FAILED"
   printf '%s\n' "$NEWAPP" > "$BUILT_APP"
   printf '%s\n' "$SHA" > "$BUILT_SHA"
