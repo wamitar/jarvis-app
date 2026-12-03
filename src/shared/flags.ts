@@ -14,7 +14,7 @@ export function flagTag(r: Pick<AutoApplyResult, 'reason' | 'tag'>): FlagTag {
 
 export const FLAG_TAG_LABEL: Record<FlagTag, string> = {
   robot: 'Robot check: apply yourself', 'already-applied': 'Already applied', account: 'Account step: needs you',
-  'check-submitted': 'Check if submitted', 'needs-answer': 'Needs an answer', other: 'Flagged'
+  'check-submitted': 'Check if submitted', 'needs-answer': 'Needs an answer', other: 'Needs you'
 }
 
 /**

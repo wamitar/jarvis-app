@@ -4,6 +4,7 @@ import type { AppState } from '../../../shared/api'
 import type { DocKind, Profile, SavedAnswer } from '../../../shared/types'
 import { DOC_KIND_LABEL } from '../../../shared/types'
 import type { Toast } from '../App'
+import { Section, More } from '../components/Section'
 
 const YESNO = ['', 'Yes', 'No']
 
@@ -38,40 +39,35 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
   return (
     <div className="page narrow">
       <div className="head">
-        <div><h1>Application profile</h1><p>Answers the app types into application forms. Stored only on this Mac. {ai()} fills every other question it can work out from these answers and your resume.</p></div>
+        <div><h1>Application profile</h1><p>Typed into application forms. Stored only on this Mac.</p></div>
         <button className="btn primary" onClick={save} disabled={!dirty}>Save changes</button>
       </div>
-      <div className="card"><h3>Contact</h3><div className="stack">
+      <Section title="Contact"><div className="stack">
         <div className="grid2">{T('firstName', 'First name')}{T('lastName', 'Last name')}</div>
         <div className="grid2">{T('email', 'Email')}{T('phone', 'Phone')}</div>
         {T('address', 'Street address', '123 Main St')}
         <div className="grid2">{T('city', 'City')}{T('province', 'Province or state', 'Ontario')}</div>
         <div className="grid2">{T('postalCode', 'Postal or ZIP code')}{T('country', 'Country')}</div>
         <div className="grid3">{T('linkedin', 'LinkedIn')}{T('github', 'GitHub')}{T('website', 'Website or portfolio')}</div>
-      </div></div>
-      <div className="card"><h3>School</h3><div className="stack">
+      </div></Section>
+      <Section title="School"><div className="stack">
         <div className="grid2">{T('school', 'School')}{T('degree', 'Degree', 'Bachelor of Applied Science')}</div>
         <div className="grid3">{T('major', 'Major')}{T('gpa', 'GPA', '3.7 / 4.0')}{T('graduation', 'Expected graduation', 'April 2028')}</div>
-      </div></div>
-      <div className="card"><h3>Work eligibility and timing</h3><div className="stack">
+      </div></Section>
+      <Section title="Work eligibility and timing"><div className="stack">
         {T('citizenship', 'Citizenship (every country you are a citizen of)', 'Canada')}
         {T('citizenshipDates', 'When you got each citizenship (some employers ask, e.g. nuclear and defence)', 'Canada: 2005-03-14 (by birth); United States: 2005-03-14 (by birth)')}
         <div className="grid3">{S('workAuthCanada', 'Authorized to work in Canada')}{S('workAuthUsa', 'Authorized to work in the USA')}{S('workAuthUk', 'Authorized to work in the UK')}</div>
         <div className="grid3">{S('needsSponsorship', 'Need sponsorship in Canada')}{S('sponsorshipUsa', 'Need sponsorship in the USA')}{S('sponsorshipUk', 'Need sponsorship in the UK')}</div>
         <p className="muted">Forms are answered for the country the job is in. Answer truthfully: a false answer can get an offer withdrawn.</p>
         <div className="grid3">{T('availability', 'Available from', 'May 2027')}{T('termLength', 'Term length', '4 months')}{S('willingToRelocate', 'Willing to relocate')}</div>
-      </div></div>
-      <div className="card"><h3>Other facts {ai()} may use</h3>
-        <label className="f"><span>Used for cover letters and screening questions. Write only things that are true: why mechanical engineering, industries you like, clubs, anything not on the resume.</span>
+      </div></Section>
+      <Section title={<>Other facts {ai()} may use</>} hint="Used for cover letters and screening questions. Write only things that are true.">
+        <label className="f"><span>Why your field, industries you like, clubs, anything not on the resume.</span>
           <textarea rows={5} value={p.extra} onChange={e => set('extra', e.target.value)} /></label>
-      </div>
-      <div className="card"><h3>Voluntary self-identification</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>US employers ask these on almost every form. Leave a box empty to decline to answer wherever the form allows it. If a form insists (no "decline" choice), auto-apply only answers what you put here, and otherwise stops and asks you.</p>
-        <div className="grid3">{EEO('eeoGender', 'Gender', 'Decline to answer')}{EEO('eeoHispanic', 'Hispanic or Latino', 'Decline to answer')}{EEO('eeoRace', 'Race / ethnicity', 'Decline to answer')}</div>
-        <div className="grid2" style={{ marginTop: 12 }}>{EEO('eeoVeteran', 'Veteran status', 'Decline to answer')}{EEO('eeoDisability', 'Disability', 'Decline to answer')}</div>
-      </div>
-      <div className="card"><h3>Saved answers</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>Your own answers to application questions. {ai()} works out most questions from your profile and resume; when it cannot, auto-apply flags the job and asks you on the Status page, and what you type there is kept here. Every later form that asks the same thing (in any wording) gets this answer.</p>
+      </Section>
+      <Section title="Saved answers" hint="Your own answers to application questions, reused on every later form that asks the same thing.">
+        <p className="muted small" style={{ marginBottom: 10 }}>{ai()} works out most questions from your profile and resume; when it cannot, auto-apply flags the job and asks you on the Applications page (Needs you), and what you type there is kept here. Any wording of the same question gets this answer.</p>
         <div className="stack">
           {answers.map((x, i) => (
             <div key={i} className="grid2" style={{ alignItems: 'end' }}>
@@ -84,9 +80,15 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
           ))}
           <div><button className="btn" onClick={() => setAnswers([...answers, { q: '', a: '' }])}>Add an answer</button></div>
         </div>
-      </div>
-      <div className="card"><h3>More projects</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>Projects that are not on your resume. When you tailor a resume, {ai()} looks at these together with the resume's own projects and keeps the ones that fit the posting best, so the resume stays one page. Write them the way you would on a resume. Mark bold with **two asterisks**.</p>
+      </Section>
+      <Section title="Optional" hint="Extra details that help tailoring and auto-apply. Skip any you do not need.">
+      <More summary="Voluntary self-identification">
+        <p className="muted small" style={{ marginBottom: 10 }}>US employers ask these on almost every form. Leave a box empty to decline to answer wherever the form allows it. If a form insists (no "decline" choice), auto-apply only answers what you put here, and otherwise stops and asks you.</p>
+        <div className="grid3">{EEO('eeoGender', 'Gender', 'Decline to answer')}{EEO('eeoHispanic', 'Hispanic or Latino', 'Decline to answer')}{EEO('eeoRace', 'Race / ethnicity', 'Decline to answer')}</div>
+        <div className="grid2" style={{ marginTop: 12 }}>{EEO('eeoVeteran', 'Veteran status', 'Decline to answer')}{EEO('eeoDisability', 'Disability', 'Decline to answer')}</div>
+      </More>
+      <More summary="More projects">
+        <p className="muted small" style={{ marginBottom: 10 }}>Projects that are not on your resume. When you tailor a resume, {ai()} looks at these together with the resume's own projects and keeps the ones that fit the posting best, so the resume stays one page. Write them the way you would on a resume. Mark bold with **two asterisks**.</p>
         <div className="stack">
           {projects.map((x, i) => (
             <div key={i} className="stack" style={{ borderTop: i ? '1px solid var(--border)' : 'none', paddingTop: i ? 12 : 0 }}>
@@ -101,12 +103,13 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
           ))}
           <div><button className="btn" onClick={() => setProjects([...projects, { name: '', dates: '', tech: '', bullets: [] }])}>Add a project</button></div>
         </div>
-      </div>
-      <div className="card"><h3>More software and skills</h3>
+      </More>
+      <More summary="More software and skills">
         <label className="f"><span>Everything you can use that is not on your resume, separated by commas. Tailoring keeps every skill already on your resume and may add these, and it adds software and skills a posting asks for. Anything it adds is listed for you to check before you save the PDF.</span>
           <textarea rows={3} value={p.moreSkills || ''} placeholder="MATLAB, Fusion 360, GD&T, Arduino, LabVIEW" onChange={e => set('moreSkills', e.target.value)} /></label>
-      </div>
-      <Documents state={state} reload={reload} notify={notify} />
+      </More>
+        <Documents state={state} reload={reload} notify={notify} />
+      </Section>
     </div>
   )
 }
@@ -124,7 +127,7 @@ function Documents({ state, reload, notify }: { state: AppState; reload: () => P
     } catch (e) { notify(`Could not add: ${(e as Error).message}`) } finally { setBusy(false) }
   }
   return (
-    <div className="card"><h3>Additional documents</h3>
+    <More summary="Additional documents">
       <p className="muted small" style={{ marginBottom: 10 }}>Transcripts, portfolios, reference letters, certificates and so on. The app reads each file and works out what it is, then attaches it when an application has an upload box for that kind (for example "Upload your transcript"). Your resume and cover letter are handled separately. Correct the kind if it guessed wrong.</p>
       {docs.length > 0 && <table style={{ marginBottom: 12 }}><tbody>
         {docs.map(d => (
@@ -143,6 +146,6 @@ function Documents({ state, reload, notify }: { state: AppState; reload: () => P
           </tr>
         ))}</tbody></table>}
       <button className="btn" disabled={busy} onClick={add}>{busy ? 'Reading…' : 'Add documents'}</button>
-    </div>
+    </More>
   )
 }
