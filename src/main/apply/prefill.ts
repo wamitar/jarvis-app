@@ -458,13 +458,17 @@ function collectFields(startIdx: number): Field[] {
     if (btns.length < 3) continue
     const names = btns.map(b => clean(b.parentElement!.textContent))
     // The question is the field's own <label>, found by climbing out of the chip row.
-    let lab: HTMLElement | null = null
+    let lab: HTMLElement | null = null, scope: HTMLElement | null = null
     for (let a: HTMLElement | null = row.parentElement, k = 0; a && a !== document.body && k < 8 && !lab; a = a.parentElement, k++) {
       lab = Array.from(a.querySelectorAll<HTMLElement>('label')).filter(l => (l.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) && !hasControl(l) && visible(l) && clean(l.textContent).length >= 3).pop() || null
+      scope = a
     }
     if (!lab) continue
     // Chips already chosen move out of the list and carry a "Remove" button: they count as this question's answer.
-    const chosen = Array.from((row.parentElement || row).querySelectorAll<HTMLElement>('button')).filter(b => REMOVE_CHIP.test(b.getAttribute('aria-label') || '') && b.parentElement && !b.parentElement.querySelector('input')).map(b => clean(b.parentElement!.textContent)).filter(Boolean)
+    // They can sit above the suggestions, outside the row's own box (Eaton's "Mechanical Assembly | x"), their x button unlabelled.
+    const chosen = Array.from((scope || row.parentElement || row).querySelectorAll<HTMLElement>('button')).filter(b => b.parentElement && !btns.includes(b) && !b.parentElement.querySelector('input') &&
+      !!(lab!.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && (REMOVE_CHIP.test(b.getAttribute('aria-label') || '') || (!clean(b.textContent) && !!b.querySelector('svg, img, i') && !!(b.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) && !/add|plus|select|choose/i.test(`${b.getAttribute('aria-label') || ''} ${b.title}`) && clean(b.parentElement.textContent).length <= 60)))
+      .map(b => clean(b.parentElement!.textContent)).filter(Boolean)
     push({ kind: 'checkboxes', inputType: 'chips', label: clean(lab.textContent), question: '', section: sectionOf(row), name: lab.getAttribute('for') || '',
       required: /[*✱∗]/.test(lab.textContent || '') || reqClass(lab), value: chosen.join('; '), options: names, maxLength: 0, multi: true }, btns)
   }
@@ -537,7 +541,19 @@ function bestOption(options: string[], want: string): number {
   const ww = new Set(key.length ? key : all)
   let best = -1, score = 0
   n.forEach((o, k) => { const s = o.split(' ').filter(t => ww.has(t)).length / Math.max(ww.size, 1); if (s > score) { score = s; best = k } })
-  return score >= (key.length ? 0.5 : 1) ? best : -1
+  if (score >= (key.length ? 0.5 : 1)) return best
+  // A long saved answer ("Full G licence (Ontario Class G)") around a short option ("Class G", "G"): an option whose
+  // words all sit inside the answer, the longest first. One-word options only when they are a letter or number code.
+  if (all.length >= 3) {
+    let cov = -1, c = 0
+    const neg = (t: string): boolean => /\b(no|not|dont|don t|do not|never|none|without)\b/.test(t)
+    n.forEach((o, k) => { const t = o.split(' ').filter(Boolean); if (neg(o) === neg(w) && t.length && t.every(x => ww.has(x) || all.includes(x)) && (t.length > 1 || /^[a-z0-9]$/.test(t[0]) && t[0] !== 'a' && t[0] !== 'i') && t.length > c) { c = t.length; cov = k } })
+    if (cov >= 0) return cov
+  }
+  // An Ontario Class G licence is Class 5 in the western provinces: Oracle's list for CNRL (Alberta) says so.
+  const g = /\bclass g\b|\bg licen[cs]e\b|\bfull g\b/.test(w) && /class|licen[cs]e/.test(n.join(' '))
+  if (g) for (const alt of ['class 5', '5']) { const j = n.findIndex(o => o === alt || o.startsWith(alt + ' ')); if (j >= 0) return j }
+  return -1
 }
 const PLACEHOLDER = /^(no selection|none selected|select|select one|select an option|select\.\.\.|please select.*|choose( one| an option)?\.*|-+|—+)$/i
 const GENERIC = new Set(['engineering', 'engineer', 'science', 'sciences', 'studies', 'technology', 'management', 'degree', 'of', 'in', 'and', 'the', 'a', 'for', 'to', 'or', 'general', 'other', 'applied'])
@@ -841,7 +857,7 @@ async function fillStudy(p: Page, x: Located, major: string, workday: boolean, r
     }
     // Greenhouse's discipline list is a short fixed one ("Engineering", "Computer Science", ...) with no "Mechanical
     // Engineering": its broad category (the last word of the major, matched whole) is the nearest honest choice.
-    if (await loc.evaluate((e: HTMLElement) => !!e.closest('.selectize-control')).catch(() => false)) {
+    if (isOracleUrl(frame.page().url()) || await loc.evaluate((e: HTMLElement) => !!e.closest('.selectize-control')).catch(() => false)) {
       for (const word of norm(major).split(' ').filter(t => t.length > 3).reverse()) {
         const got = await pickInCombobox(frame, loc, word, workday, opts => opts.findIndex(o => norm(o) === word)).catch(() => null)
         if (got) { res.filled.push(`${label}: ${got} (closest option; this list has no "${major}")`); return }
@@ -895,6 +911,26 @@ const eeoFallback = (options: string[]): string =>
 function savedAnswersText(p: Profile): string {
   const list = (p.answers || []).filter(x => x.q?.trim() && x.a?.trim()).slice(-80).reverse()
   return list.length ? list.map(x => `- Q: ${x.q.trim().slice(0, 240)}\n  A: ${x.a.trim().slice(0, 500)}`).join('\n') : '(none yet)'
+}
+
+/** The candidate's saved answer to this very question (matched on the question's opening words), '' when none. */
+function savedAnswer(f: Field, p: Profile): string {
+  const q = norm(f.question || f.label).slice(0, 60)
+  if (q.length < 12) return ''
+  return [...(p.answers || [])].reverse().find(x => x.q?.trim() && x.a?.trim() && norm(x.q).slice(0, 60) === q)?.a.trim() || ''
+}
+/**
+ * The AI sometimes copies a saved answer instead of an option's text ("Full G licence (Ontario Class G)" for a list of
+ * "Class 5", "Class G"...), or leaves the question out. A saved answer for this question is adapted to the closest option here.
+ */
+function withSaved(f: Field, v: Answer['value'] | undefined, p: Profile): Answer['value'] | undefined {
+  if (!['select', 'radio', 'dropdown', 'combobox', 'text', 'textarea'].includes(f.kind) || (v !== undefined && v !== '' && typeof v !== 'string')) return v
+  const saved = savedAnswer(f, p)
+  if (!saved || saved === v) return v
+  if (!f.options.length) return v === undefined || v === '' ? saved : v
+  if (typeof v === 'string' && v && bestOption(f.options, v) >= 0) return v
+  const i = bestOption(f.options, saved)
+  return i >= 0 ? f.options[i] : v
 }
 
 /**
@@ -1045,6 +1081,9 @@ async function tick(frame: Frame, box: Locator): Promise<void> {
   if (label && (await label.isVisible().catch(() => false))) await label.click({ timeout: 2500 }).catch(() => {})
   if (!(await box.isChecked().catch(() => false))) await box.click({ force: true, timeout: 2500 }).catch(() => {})
   if (!(await box.isChecked().catch(() => false))) await acceptConsentDialog(frame)
+  // A site-wide cookie dialog on top of an embedded form (iCIMS inside Englobe's page) swallows the clicks: close it, tick again.
+  if (!(await box.isChecked().catch(() => false)) && (await dismissCookies(frame.page()))) await box.check({ force: true, timeout: 2500 }).catch(() => {})
+  if (!(await box.isChecked().catch(() => false))) await box.evaluate((e: HTMLElement) => e.click()).catch(() => {})
 }
 /**
  * Closes a cookie banner, which can sit on top of the form's Next and Submit buttons (Oracle's does). Rejects
@@ -1056,8 +1095,13 @@ async function dismissCookies(p: Page): Promise<boolean> {
   if (await wdDecline.isVisible().catch(() => false)) { await wdDecline.click({ timeout: 2500 }).catch(() => {}); await p.waitForTimeout(400); return true }
   const scope = ':is([class*="cookie" i], [id*="cookie" i], [id*="onetrust" i], [class*="consent" i], [id*="consent" i], [aria-label*="cookie" i])'
   const btns = p.locator(`${scope} :is(button, [role="button"], a), ${scope}:is(button, a)`).locator('visible=true')
-  for (const re of [/^\s*(reject|decline|deny)( all| optional| non-essential)?( cookies)?\s*$/i, /^\s*(accept|allow)( all)?( cookies)?\s*$|^\s*(got it|i understand|ok)\s*$/i]) {
+  for (const re of [/^\s*(reject|decline|deny|disagree)( all| optional| non-essential)?( and close)?( cookies)?\s*$/i, /^\s*(accept|allow|agree)( all)?( and close)?( cookies)?\s*$|^\s*(got it|i understand|ok)\s*$/i]) {
     const b = btns.filter({ hasText: re }).first()
+    if (await b.isVisible().catch(() => false)) { await b.click({ timeout: 2500 }).catch(() => {}); await p.waitForTimeout(500); return true }
+  }
+  // A consent dialog whose container is not named for cookies (Englobe's "With your agreement, we and 13 partners ..."): its own two buttons.
+  for (const re of [/^\s*disagree and close\s*$/i, /^\s*agree and close\s*$/i]) {
+    const b = p.locator('button, [role="button"], a').locator('visible=true').filter({ hasText: re }).first()
     if (await b.isVisible().catch(() => false)) { await b.click({ timeout: 2500 }).catch(() => {}); await p.waitForTimeout(500); return true }
   }
   return false
@@ -1076,10 +1120,25 @@ async function acceptConsentDialog(frame: Frame): Promise<void> {
   }
 }
 
+/**
+ * Oracle refuses "Special Characters and Double Space are not allowed in Address Line 1!": "537-30 Dunsheath Way" becomes
+ * line 1 "30 Dunsheath Way" with "Unit 537" for line 2; anything else only loses - # / and similar signs and double spaces (periods, commas, apostrophes stay).
+ */
+const ADDR1 = /^((home|street|mailing|current|residential) )?address( line)? ?1?$|^street( address)?( line)? ?1?$/i
+const ADDR2 = /^((home|street|mailing|current|residential) )?address( line)? ?2$/i
+function plainAddress(a: string): { line1: string; line2: string } {
+  const m = a.trim().match(/^#?(\d+[A-Za-z]?)\s*[-–—]\s*(\d.*)$/)   // unit-street
+  const flat = (t: string): string => t.replace(/[-–—#/\\_@$%^&*+=~|<>]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return m ? { line1: flat(m[2]), line2: `Unit ${flat(m[1])}` } : { line1: flat(a), line2: '' }
+}
+/** True when this box should get the plain form: Oracle always, any site once it has complained about characters. */
+const plainOnly = (f: Field, url: string): boolean => isOracleUrl(url) || /special char|not allowed|invalid char/i.test(f.error || '')
+
 async function applyAnswer(x: Located, value: Answer['value'], workday: boolean, res: PrefillResult): Promise<void> {
   const { frame, f } = x
   const loc = frame.locator(`[data-ih-idx="${f.idx}"]`)
-  const text = Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? String(value) : String(value ?? '')
+  let text = Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? String(value) : String(value ?? '')
+  if (f.kind === 'text' && ADDR1.test(f.label.trim()) && plainOnly(f, frame.page().url()) && /[-–—#/\\_@$%^&*+=~|<>]|\s{2}/.test(text)) text = plainAddress(text).line1
   const label = short(f)
   switch (f.kind) {
     case 'text': case 'textarea': {
@@ -1194,6 +1253,11 @@ async function applyAnswer(x: Located, value: Answer['value'], workday: boolean,
         }
         await tick(frame, opt)
         ticked.push(f.options[i])
+      }
+      // A required list the answer matched nothing in: the honest "None" / "N/A" option, if the list has one.
+      if (!ticked.length && f.required && f.inputType !== 'chips') {
+        const none = f.options.findIndex(o => /^(none( of the above)?|n\/?a|not applicable)$/i.test(o.trim()))
+        if (none >= 0) { await tick(frame, frame.locator(`[data-ih-idx="${f.idx}"][data-ih-opt="${none}"]`).first()); ticked.push(f.options[none]) }
       }
       if (ticked.length) res.filled.push(`${label}: ${ticked.join(', ')}`); else if (f.required) res.skipped.push(`${label} (no choice matched)`)
       return
@@ -1452,13 +1516,30 @@ async function fillCurrentPage(p: Page, job: Job, profile: Profile, resume: Resu
     // Fields to fix: 1") is opened, filled like the rest of the page, and saved; then the next one.
     // The page itself first: while an entry's edit form is open, Oracle disables the rest of the form.
     const res = await fillPage(p, job, profile, resume, tailored, model, label, redo)
-    for (let i = 0; i < 4; i++) {
-      if ((await oracleTileOpen(p)) && !(await saveOracleTile(p))) break   // the site refused the entry: reported below
-      if (!(await openOracleTile(p))) break
-      const more = await fillPage(p, job, profile, resume, tailored, model, label, redo)
+    const merge = (more: PrefillResult): void => {
       res.filled = [...new Set([...res.filled, ...more.filled])]
       res.skipped = [...new Set([...res.skipped.filter(x => !/required, still empty/.test(x)), ...more.skipped])]
       res.missing = [...new Set([...(res.missing || []), ...(more.missing || [])])]
+    }
+    // The second tile of the same kind needs its own look: a first pass at the form can leave a field the site wants
+    // (a date, the major) empty, so a refused Save gets one more fill (re-answering what is there) before giving up.
+    let again = 0
+    for (let i = 0; i < 8; i++) {
+      if (await oracleTileOpen(p)) {
+        if (!(await saveOracleTile(p))) {
+          if (again++ >= 2) break   // the site refused the entry: reported below
+          merge(await fillPage(p, job, profile, resume, tailored, model, label, true))
+          continue
+        }
+        again = 0
+      }
+      if (!(await openOracleTile(p))) break
+      merge(await fillPage(p, job, profile, resume, tailored, model, label, redo))
+    }
+    // Still open and refused: say which of its boxes the site marks wrong, so the report names the field.
+    if (await oracleTileOpen(p)) {
+      const bad = await p.locator('.profile-item-footer, .timeline-form-footer').locator('xpath=ancestor::*[.//input or .//select or .//textarea][1]').locator('[aria-invalid="true"], .input-row--invalid, [class*="invalid" i]').evaluateAll(els => els.map(e => ((e.closest('.input-row, .input-row__control') || e).textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean)).catch(() => [] as string[])
+      for (const b of [...new Set(bad)].slice(0, 4)) res.skipped.push(`${b} (required, still empty: the site would not save this entry)`)
     }
     // A tile still marked incomplete (its edit form would not save) is a required field left empty.
     for (const t of await p.locator('[data-profile-item-invalid="true"]').locator('visible=true').evaluateAll(els => els.map(e => e.getAttribute('aria-label') || (e.textContent || '').replace(/\s+/g, ' ').trim() || 'an entry')).catch(() => [] as string[]))
@@ -1547,12 +1628,19 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
       const name = `${x.f.label} ${x.f.question}`.trim()
       // "Email Address", "Web address", "IP address" are not the street address.
       if (/e-?mail|web|url|\bip\b|link/i.test(name) || ['email', 'url', 'tel'].includes(x.f.inputType)) continue
-      const want = ownValue(OWN, x.f.label || name)
+      let want = ownValue(OWN, x.f.label || name)
+      if (want && ADDR1.test((x.f.label || name).trim()) && plainOnly(x.f, p.url())) want = plainAddress(want).line1
       if (!want || x.f.value.trim().toLowerCase() === want.toLowerCase()) continue
       try {
         await applyAnswer(x, want, workday, res)
         res.filled.push(`${short(x.f)}: replaced "${x.f.value.slice(0, 30)}" (from your profile)`); fixed = true
       } catch { /* left as it was */ }
+    }
+    // The unit of "537-30 Dunsheath Way" goes to an empty Address Line 2 where the site wants plain line 1.
+    const l1 = fields.find(x => x.f.kind === 'text' && ADDR1.test(x.f.label.trim()))
+    const l2 = fields.find(x => x.f.kind === 'text' && ADDR2.test(x.f.label.trim()) && !x.f.value.trim())
+    if (l1 && l2 && plainOnly(l1.f, p.url()) && plainAddress(profile.address).line2) {
+      try { await applyAnswer(l2, plainAddress(profile.address).line2, workday, res); fixed = true } catch { /* left empty */ }
     }
     if (fixed) { await p.waitForTimeout(400); fields = await collectAll(p) }
   }
@@ -1656,7 +1744,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
           await x.frame.locator(`[id="${r}"]`).first().click({ timeout: 2000 }).catch(() => {})
           await p.waitForTimeout(600)
         }
-      let v = mustTick(x.f) ? true : answers.get(x.f.idx)
+      let v = mustTick(x.f) ? true : withSaved(x.f, answers.get(x.f.idx), profile)
       // A required postal code or city is the candidate's own (the AI has left Oracle's postal and city pickers blank).
       if ((v === undefined || v === '') && x.f.required && ['text', 'combobox'].includes(x.f.kind) && /postal|zip|\bcity\b/i.test(x.f.label)) v = ruleAnswer(x.f, profile, job) || v
       if (v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length)) { if (x.f.required) tried.set(x.key, 'left blank'); continue }
@@ -1685,7 +1773,13 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
     catch (e) { if (e instanceof StoppedError) throw e; break }
     for (const x of left) {
       checkStop()
-      let v = mustTick(x.f) ? true : answers.get(x.f.idx)
+      let v = mustTick(x.f) ? true : withSaved(x.f, answers.get(x.f.idx), profile)
+      // The site objects to characters in an address line: the plain form is the candidate's own address, not the AI's guess.
+      if (x.f.kind === 'text' && /special char|not allowed|invalid char/i.test(x.f.error || '') && ADDR1.test(x.f.label.trim())) {
+        const pa = plainAddress(profile.address); v = pa.line1 || v
+        const l2 = fields.find(y => y.f.kind === 'text' && ADDR2.test(y.f.label.trim()) && !y.f.value.trim())
+        if (l2 && pa.line2) await apply(l2, pa.line2)
+      }
       // A declining option the AI missed on a required self-identification list. With none, the field stays empty and is flagged.
       if ((v === undefined || v === '') && x.f.required && x.f.options.length && EEO_Q.test(`${x.f.question} ${x.f.label}`)) v = eeoFallback(x.f.options)
       if (v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length)) continue

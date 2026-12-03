@@ -36,8 +36,8 @@ const CONFIRMED = /thank you for (applying|your (job )?application|submitting)|t
 // A posting taken down. Workday shows its "doesn't exist" page only after loading, so this is checked on every look.
 const CLOSED = /job (is )?no longer (available|open|accepting)|no longer accepting (applications|applicants|candidates)|position has been filled|this job (posting )?(has )?(closed|expired)|page (you|you're|you are) looking for (doesn't|does not|no longer|can't|cannot)|page (you|you're|you are) looking for/i
 /** The button on a job page that opens its application form. */
-const APPLY_TEXT = /^\s*(apply( now| online| here)?|apply (for|to) (this )?(job|position|role)|i'?m interested|start (your )?application|begin application|apply with (your )?(resume|cv|email))\s*$/i
-const APPLY_STRICT = /^\s*(apply now|apply online|apply (for|to) (this )?(job|position|role)|i'?m interested|start (your )?application|begin application)\s*$/i
+const APPLY_TEXT = /^\s*(apply( now| online| here)?|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application|apply with (your )?(resume|cv|email))\s*$/i
+const APPLY_STRICT = /^\s*(apply now|apply online|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application)\s*$/i
 /** The site paused sign-in or code requests after too many tries: the flag's text, or ''. */
 const lockedOut = (text: string): string => {
   if (!/too many (attempts|tries|verification|code requests)|maximum number of (sign-in |verification )?attempts/i.test(text)) return ''
@@ -62,7 +62,7 @@ async function bodyText(p: Page): Promise<string> {
   const main = await p.locator('body').innerText({ timeout: 3000 }).catch(() => '')
   const inner: string[] = []
   for (const f of p.frames()) {
-    if (f === p.mainFrame() || !/greenhouse|lever|ashby|job_app|embed/i.test(f.url())) continue
+    if (f === p.mainFrame() || !/greenhouse|lever|ashby|job_app|embed|icims|in_iframe/i.test(f.url())) continue
     inner.push(await f.locator('body').innerText({ timeout: 2000 }).catch(() => ''))
   }
   return [main, ...inner].join(' ').replace(/\s+/g, ' ')
@@ -203,7 +203,7 @@ async function enterSecurityCode(p: Page, boxes: Locator, since: number, deadlin
 /** Presses the last visible button whose text matches, on the page or (when the page has none) inside an embedded form. */
 async function pressByText(p: Page, re: RegExp, links = false): Promise<boolean> {
   if (await pressByTextIn(p.mainFrame(), re, links)) return true
-  for (const f of p.frames()) if (f !== p.mainFrame() && /greenhouse|lever|ashby|job_app|embed/i.test(f.url()) && (await pressByTextIn(f, re, links))) return true
+  for (const f of p.frames()) if (f !== p.mainFrame() && /greenhouse|lever|ashby|job_app|embed|icims|in_iframe/i.test(f.url()) && (await pressByTextIn(f, re, links))) return true
   return false
 }
 async function pressByTextIn(p: Frame, re: RegExp, links = false): Promise<boolean> {
@@ -296,7 +296,8 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     await p.waitForTimeout(500)
     if (await robotCheck(p)) throw new Flag('robot check after pressing Submit')
     const text = await bodyText(p)
-    if (CONFIRMED.test(text) || oracleListed?.test(text) || (p.url() !== before && /confirm|thank|success|submitted|complete/i.test(p.url()))) return
+    // A job-alert sign-up on the same page can say "submitted successfully": that is not an application.
+    if (CONFIRMED.test(text.replace(/[^.!\n]*\b(subscri\w+|job alerts?|newsletters?)\b[^.!\n]*/gi, '')) || oracleListed?.test(text) || (p.url() !== before && /confirm|thank|success|submitted|complete/i.test(p.url()))) return
     if (SITE_ERR.test(text)) {
       // The first message can still be on screen just after the second press: give the site a few seconds to answer.
       if (retriedAt) { if (Date.now() - retriedAt > 15_000) throw new Flag('the site said: "There was an error processing your application. Please try again."'); continue }
@@ -316,7 +317,9 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     i = 0
   }
   if (coded) throw new Flag('no confirmation after typing the emailed security code and pressing Submit again')
-  const err =(await A.wdError(p)) || (await p.locator('[role="alert"], .error, [class*="error" i], [aria-invalid="true"]').locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 160)
+  // Cookie/consent banners often carry role=alert or an "error"-ish class: never the site's answer.
+  const NOT_ERR = /cookies?\b|tracking technolog|consent|privacy (policy|preferences)|manage (your )?(settings|preferences)/i
+  const err =(await A.wdError(p)) || (await p.locator('[role="alert"], .error, [class*="error" i], [aria-invalid="true"]').locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(t => t && !NOT_ERR.test(t)).join(' ').slice(0, 160)
   throw new Flag(err ? `site did not accept the application: "${err}"` : 'no confirmation after pressing Submit')
 }
 
@@ -356,7 +359,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     // SuccessFactors' bare error page after Apply: hosts like career4.successfactors.com serve many employers, and a
     // session left over from another employer there spoils the hand-over. Drop that host's cookies and open the
     // posting again, once.
-    if (/successfactors\./i.test(p.url()) && /an error occurred while processing your request/i.test(text.slice(0, 600)) && !sfReset) {
+    if (/successfactors\.|sapsf\./i.test(p.url()) && /an error occurred while processing your request/i.test(text.slice(0, 600)) && !sfReset) {
       sfReset = true
       const host = new URL(p.url()).hostname
       await p.context().clearCookies({ domain: host }).catch(() => {})
@@ -364,6 +367,8 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       await p.goto(applyLink(job), { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => {})
       await p.waitForTimeout(2500); same = 0; lastSig = ''; continue
     }
+    // Still the bare error page after the retry: the posting link is dead (SuccessFactors gives this for a removed job).
+    if (sfReset && /an error occurred while processing your request/i.test(text.slice(0, 600))) throw new Flag('the careers site shows its error page for this posting (the link looks dead: the job may have been removed)')
     if (CLOSED.test(text.slice(0, 3000))) throw new Flag('the posting has closed')
     if (await robotCheck(p)) throw new Flag('robot check (CAPTCHA)')
     await A.dismissCookies(p)
@@ -467,7 +472,21 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       continue
     }
     const fields = await A.collectAll(p)
-    if (fields.filter(x => x.f.kind !== 'file').length < 2) {
+    // A careers listing whose only form is a job-alert / newsletter sign-up (the posting moved): never an application.
+    // An application always asks for a name, phone, resume or the like.
+    // Needs alert wording, a Subscribe/Sign up/Add button, no file input, no sign-in wording (the email-first sign-in path
+    // keeps its lone Email box) and no personal-detail fields.
+    if (fields.length && /sign up for (our )?(job )?alerts?|job alerts?|newsletter|subscribe/i.test(text) && !/\b(sign in|log ?in|create (an |your )?account)\b/i.test(text) &&
+      fields.every(x => x.f.kind !== 'file' && !/first|last|full name|phone|resume|cv\b|cover letter|address/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))) {
+      let alertBtn = 0
+      for (const f of p.frames()) alertBtn += await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /^\s*(subscribe|sign up|create (an? )?alert|add)\s*$/i }).count().catch(() => 0)
+      if (alertBtn > 0) throw new Flag('the link led to a careers page with only a job-alert sign-up (the posting was not found); the app did not subscribe to anything')
+    }
+    // One input plus a resume upload and a Next/Submit button is still a form page (Scout Talent's "Source / Documents upload").
+    const nonFile = fields.filter(x => x.f.kind !== 'file').length
+    let formPage = nonFile >= 2
+    if (!formPage && nonFile === 1 && fields.some(x => x.f.kind === 'file')) for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: NEXT_TEXT }).count().catch(() => 0)) > 0) formPage = true
+    if (!formPage) {
       // Email-first sign-in (Amazon and others): one box for the email and Continue; the password comes on the next page.
       const one = fields.find(x => x.f.kind === 'text')
       // Only on a page that is about signing in, and only with a button inside the email box's own form (never Submit).
@@ -490,7 +509,9 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       // A review step (Amazon.jobs' "Review & submit"): no boxes left, only the Submit button. A bare "Apply" button does not count.
       // Only with real review wording, after this job already had a page filled, and once the same page was seen twice
       // (never a first or resume-only page: "we will review your application" is everywhere).
-      if (/review\s*(&|and)\s*submit|review your (application|answers|information|details)|please review/i.test(text) && pagesFilled > 0 && same >= 1 && fields.every(x => !x.f.required || x.f.kind === 'file' || x.f.value.trim())) {
+      if (/review\s*(&|and)\s*submit|review (your )?(application|answers|information|details)|please review/i.test(text) && pagesFilled > 0 && same >= 1 && fields.every(x => !x.f.required || x.f.kind === 'file' || x.f.value.trim()) &&
+        // Loose wording is only trusted near the top of the page or when no editable box is left empty.
+        (/review\s*(&|and)\s*submit|review (your )?(application|answers|information|details)|please review/i.test(text.slice(0, 600)) || fields.every(x => x.f.kind === 'file' || x.f.value.trim()))) {
         const REVIEW_SUBMIT = /^\s*(submit( (my |your )?application)?|send application|complete application|finish( application)?)\s*$/i
         let sub = 0
         for (const f of p.frames()) sub += await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: REVIEW_SUBMIT }).count().catch(() => 0)
@@ -499,7 +520,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       // Some job pages need an Apply click first.
       // Never on a page that is itself a form (a resume-only form ends with an "Apply" button that sends it): there,
       // only the unmistakable job-page wordings ("Apply now", "I'm interested") count.
-      const formHere = fields.length > 0
+      const formHere = fields.some(x => !/search|keyword/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))
       if (await pressByText(p, formHere ? APPLY_STRICT : APPLY_TEXT, true).catch(() => false)) { setPage('Job page'); await p.waitForTimeout(3000); continue }
       if (same >= 2) throw new Flag('no application form found')
       await p.waitForTimeout(2500)
@@ -509,6 +530,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       setPage(setPageName(p, text))
       const r = await A.fillCurrentPage(p, ...args)
       filledHere = sig
+      if (r.filled.length) pagesFilled++
       say(stepText(r)); keep(r)
       flagProblems(r)
     }
