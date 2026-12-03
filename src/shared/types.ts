@@ -1,6 +1,6 @@
 export type Region = 'ontario' | 'canada' | 'usa' | 'uk' | 'other'
 export type JobStatus = 'new' | 'saved' | 'tailored' | 'applied' | 'interview' | 'offer' | 'rejected' | 'hidden'
-export type BoardAts = 'greenhouse' | 'lever' | 'ashby' | 'workday' | 'amazon' | 'google' | 'apple' | 'eightfold' | 'oracle' | 'smartrecruiters' | 'jibe' | 'successfactors' | 'ukg' | 'bamboohr' | 'workable' | 'pinpoint'
+export type BoardAts = 'greenhouse' | 'lever' | 'ashby' | 'workday' | 'amazon' | 'google' | 'apple' | 'eightfold' | 'oracle' | 'smartrecruiters' | 'jibe' | 'successfactors' | 'ukg' | 'bamboohr' | 'workable' | 'pinpoint' | 'icims' | 'jobvite' | 'recruitee' | 'breezy' | 'personio'
 export type Ats = BoardAts | 'jobbank' | 'adzuna' | 'manual' | 'simplify' | 'linkedin'
 
 export interface RawJob {

@@ -2,6 +2,11 @@ import type { Board, RawJob, Settings } from '../../shared/types'
 import { BOARDS } from '../companies'
 import { fetchGreenhouse } from './greenhouse'
 import { fetchPinpoint } from './pinpoint'
+import { fetchIcims } from './icims'
+import { fetchJobvite } from './jobvite'
+import { fetchRecruitee } from './recruitee'
+import { fetchBreezy } from './breezy'
+import { fetchPersonio } from './personio'
 import { fetchLever } from './lever'
 import { fetchAshby } from './ashby'
 import { fetchWorkday, fetchWorkdayDetail } from './workday'
@@ -21,7 +26,8 @@ export interface FetchOutcome { jobs: RawJob[]; errors: string[] }
 const FETCHERS: Record<Board['ats'], (b: Board) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby, workday: fetchWorkday,
   amazon: fetchAmazon, google: fetchGoogle, apple: fetchApple, eightfold: fetchEightfold, oracle: fetchOracle, smartrecruiters: fetchSmartRecruiters, jibe: fetchJibe,
-  successfactors: fetchSuccessFactors, ukg: fetchUkg, bamboohr: fetchBambooHr, workable: fetchWorkable, pinpoint: fetchPinpoint
+  successfactors: fetchSuccessFactors, ukg: fetchUkg, bamboohr: fetchBambooHr, workable: fetchWorkable, pinpoint: fetchPinpoint,
+  icims: fetchIcims, jobvite: fetchJobvite, recruitee: fetchRecruitee, breezy: fetchBreezy, personio: fetchPersonio
 }
 
 export const FETCHERS_FOR_TEST = FETCHERS

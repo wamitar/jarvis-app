@@ -2,8 +2,9 @@ import type { Board, Coverage, Job, RawJob, RefreshProgress, RefreshResult, Sett
 import { emptyProfile, emptyResume } from '../shared/types'
 import * as db from './db'
 import { checkJob, isInternTitle, regionOf, setRulesFromProfile, textProblem, ukAllowed, usAllowed } from './filter'
-import { allBoards, fetchAll, fetchDetail, setDiscoveredBoards } from './sources'
-import { canonicalCompany, discoverBoards, isBigEmployer } from './sources/simplify'
+import { allBoards, fetchAll, fetchDetail, FETCHERS_FOR_TEST, setDiscoveredBoards } from './sources'
+import { canonicalCompany, isBigEmployer } from './sources/simplify'
+import { boardKey, discoverFromUrls, isGoneError, isStaffing, nameKey, updateStrikes, type Strikes } from './sources/discover'
 import { classifyCompanies, loadCompanySizes } from './sources/company-size'
 import { fetchLinkedInAlerts, MAX_ALERT_AGE_DAYS } from './mail/linkedin-alerts'
 import { resolvePending } from './sources/linkedin-resolve'
@@ -12,7 +13,7 @@ import * as gmail from './mail/gmail'
 import { pool, withTimeout } from './sources/util'
 import { aiFound, aiName } from './ai/claude'
 import { scoreJobs } from './match'
-import { US_DEFENSE } from './companies'
+import { BOARDS, US_DEFENSE } from './companies'
 import { isStopping, checkStop } from './activity'
 
 export async function scorePending(settings: Settings, progress: (p: RefreshProgress) => void): Promise<number> {
@@ -27,17 +28,82 @@ export async function scorePending(settings: Settings, progress: (p: RefreshProg
   })
 }
 
+const MAX_NEW_BOARDS = 40
+const MAX_DISCOVERED = 150
+const DROPPED_FOR = 60 * 86400_000
+
+/**
+ * Discovery of employer boards, read in full from the next refresh on: employers the SimplifyJobs list showed a posting
+ * for, and employers behind the links the app already holds (LinkedIn jobs resolved to the employer's site, stored jobs'
+ * apply links; only for employers with no curated board). A discovered board that is gone (404/410) on 3 refreshes
+ * spanning 3 days is dropped and not rediscovered for 60 days. At most 150 are kept (the oldest). Everything read from
+ * a board still goes through the normal filters.
+ */
+function discoverAndPrune(jobs: RawJob[], errors: string[], have: Board[], settings: Settings, startedAt: number, workdayReadAt: Record<string, number>): void {
+  const stored = db.kvGet<Board[]>('discoveredBoards', [])
+  const rawFails = db.kvGet<Record<string, unknown>>('discoveredFails', {})
+  const fails: Record<string, Strikes> = {}
+  for (const [k, v] of Object.entries(rawFails)) if (v && typeof v === 'object') fails[k] = v as Strikes
+  const dropped = db.kvGet<Record<string, number>>('discoveredDropped', {})
+  const today = new Date().toISOString().slice(0, 10)
+  const perCompany = new Map<string, number>()
+  for (const b of have) perCompany.set(b.company, (perCompany.get(b.company) || 0) + 1)
+  // Errors read "<company>: <message>"; match the known company name, longest first, since names may contain ": ".
+  const names = [...perCompany.keys()].sort((x, y) => y.length - x.length)
+  const failed = new Map<string, string[]>()
+  for (const e of errors) { const n = names.find(c => e.startsWith(`${c}: `)); if (n) failed.set(n, [...(failed.get(n) || []), e.slice(n.length + 2)]) }
+  const stopping = isStopping()
+  const keep: Board[] = []
+  for (const b of stored) {
+    const k = boardKey(b)
+    let outcome: 'gone' | 'ok' | 'skip' = 'skip'
+    // Errors are reported by company, so only a company with just this one board can be judged.
+    if (!stopping && perCompany.get(b.company) === 1) {
+      const errs = failed.get(b.company) || []
+      if (errs.some(isGoneError)) outcome = 'gone'
+      else if (!errs.length && (b.ats !== 'workday' || (workdayReadAt[`${b.ats}:${b.id}`] || 0) >= startedAt)) outcome = 'ok'
+    }
+    const r = updateStrikes(fails[k], outcome, today)
+    if (r.strikes) fails[k] = r.strikes; else delete fails[k]
+    if (r.drop) { dropped[k] = Date.now(); delete fails[k]; continue }
+    keep.push(b)
+  }
+  for (const k of Object.keys(dropped)) if (Date.now() - dropped[k] > DROPPED_FOR) delete dropped[k]
+
+  const curated = new Set([...BOARDS, ...settings.customBoards].map(b => nameKey(b.company)))
+  const candidates: { url: string; company: string }[] = jobs.map(j => ({ url: j.url, company: j.company }))
+  try {
+    const all = db.listJobs()
+    const company = new Map(all.map(j => [j.id, j.company]))
+    const own: { url: string; company: string }[] = []
+    for (const [id, r] of Object.entries(db.kvGet<Record<string, { url: string | null }>>('linkedinEmployer', {})))
+      if (r?.url && company.get(id)) own.push({ url: r.url, company: company.get(id)! })
+    for (const j of all) if (j.applyUrl) own.push({ url: j.applyUrl, company: j.company })
+    candidates.push(...own.filter(c => !curated.has(nameKey(c.company))))
+  } catch { /* discovery from stored jobs is optional */ }
+
+  const room = Math.max(0, Math.min(MAX_NEW_BOARDS, MAX_DISCOVERED - keep.length))
+  // Only systems the app can read; new ones are picked up as their readers are added.
+  const usable = candidates.filter(c => c.company && c.company !== '?' && !isStaffing(c.company))
+  const found = room ? discoverFromUrls(usable, [...have, ...Object.keys(dropped).map(k => { const i = k.indexOf(':'); return { ats: k.slice(0, i), id: k.slice(i + 1) } as Board })])
+    .filter(b => b.ats in FETCHERS_FOR_TEST).slice(0, room)
+    .map(b => ({ ...b, big: isBigEmployer(b.company) })) : []
+  db.kvSet('discoveredFails', fails)
+  db.kvSet('discoveredDropped', dropped)
+  if (found.length || keep.length !== stored.length) db.kvSet('discoveredBoards', [...keep, ...found])
+}
+
 export async function refreshJobs(settings: Settings, progress: (p: RefreshProgress) => void, recheckRejected = false): Promise<RefreshResult> {
   const result: RefreshResult = { fetched: 0, passed: 0, added: 0, scored: 0, removed: 0, closed: 0, errors: [] }
   setRulesFromProfile({ ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) })
   loadCompanySizes()
-  setDiscoveredBoards(db.kvGet<Board[]>('discoveredBoards', []))
+  // A discovered board is large when the app now counts its employer as large (KNOWN, curated, or judged by the AI).
+  setDiscoveredBoards(db.kvGet<Board[]>('discoveredBoards', []).map(b => ({ ...b, big: b.big || isBigEmployer(b.company) })))
+  const startedAt = Date.now()
   const workdayReadAt = db.kvGet<Record<string, number>>('workdayReadAt', {})
   const { jobs, errors } = await fetchAll(settings, (done, total, label) => progress({ stage: 'Fetching', detail: label, done, total }), workdayReadAt)
   db.kvSet('workdayReadAt', workdayReadAt)
-  // Careers sites of KNOWN employers that the SimplifyJobs list revealed: read in full from the next refresh on.
-  const found = discoverBoards(jobs, allBoards(settings), 40)
-  if (found.length) db.kvSet('discoveredBoards', [...db.kvGet<Board[]>('discoveredBoards', []), ...found])
+  try { discoverAndPrune(jobs, errors, allBoards(settings), settings, startedAt, workdayReadAt) } catch (e) { console.error('board discovery failed', e) }
   let commitLinkedIn: (() => void) | null = null
   // LinkedIn job alerts the user receives by email (read-only Gmail). LinkedIn itself is never opened.
   if (settings.useLinkedInAlerts !== false && gmail.connected()) {

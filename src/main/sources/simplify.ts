@@ -10,6 +10,7 @@ import type { Board, RawJob } from '../../shared/types'
 import { BOARDS, KNOWN } from '../companies'
 import { isAiLarge } from '../filter'
 import { UA, getJson, htmlToText } from './util'
+import { discoverFromUrls } from './discover'
 
 const LIST_URL = 'https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json'
 const MAX_AGE_DAYS = 120
@@ -135,22 +136,12 @@ export async function fetchSimplify(): Promise<RawJob[]> {
   return [...out.values()]
 }
 
-/** New boards worth reading in full: KNOWN employers whose careers site the list revealed and the app lacks. */
+/**
+ * New boards worth reading in full: the careers sites of any employer the list showed a posting for (not only KNOWN
+ * ones) that the app lacks. What is kept from them is left to the normal filters.
+ */
 export function discoverBoards(jobs: RawJob[], have: Board[], max: number): Board[] {
-  const known = new Set(have.map(b => `${b.ats}:${b.id.toLowerCase()}`))
-  const haveCompany = new Set(have.map(b => b.company))
-  const out: Board[] = []
-  for (const j of jobs) {
-    if (out.length >= max) break
-    if (!KNOWN.has(j.company) || haveCompany.has(j.company)) continue
-    const p = placeUrl(j.url)
-    if (!p) continue
-    const k = `${p.ats}:${p.board.toLowerCase()}`
-    if (known.has(k)) continue
-    known.add(k); haveCompany.add(j.company)
-    out.push({ company: j.company, ats: p.ats, id: p.board, big: true })
-  }
-  return out
+  return discoverFromUrls(jobs.map(j => ({ url: j.url, company: j.company })), have).slice(0, max)
 }
 
 // ---- Reading one posting's text (the list has none) ----
