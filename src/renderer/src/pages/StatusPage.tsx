@@ -4,6 +4,7 @@ import type { Activity, AutoApplyResult, Job, LiveJob, LiveRun } from '../../../
 import { ai } from '../ai'
 import { AnswerQuestions } from '../components/AnswerQuestions'
 import { GuessNotes } from '../components/GuessNotes'
+import { FLAG_TAG_LABEL, flagTag } from '../../../shared/flags'
 
 const STATE: Record<LiveJob['state'], [string, string]> = {
   waiting: ['Waiting', ''], tailoring: ['Tailoring resume', 'accent'], working: ['Filling the application', 'accent'],
@@ -109,7 +110,7 @@ export function StatusPage({ state, jobs, activity, reload, openJob }: { state: 
         <h3>Needs you {needs.length > 0 && <span className="muted small" style={{ fontWeight: 400 }}>· finish these yourself, or fix the cause and clear them to retry</span>}</h3>
         {!needs.length ? <p className="muted">Nothing waiting for you.</p> : <div className="runlist">{needs.map(r => { const j = byId.get(r.jobId)!; return (
           <div key={r.jobId} className="runrow">
-            <span className={'pill ' + (r.outcome === 'dryrun' ? '' : 'flag')}>{r.outcome === 'dryrun' ? 'Dry run' : 'Needs you'}</span>
+            <span className={'pill ' + (r.outcome === 'dryrun' ? '' : 'flag')}>{r.outcome === 'dryrun' ? 'Dry run' : flagTag(r) === 'other' ? 'Needs you' : FLAG_TAG_LABEL[flagTag(r)]}</span>
             <div style={{ minWidth: 0 }}>
               <div className="ellipsis"><b>{j.company}</b> · <a onClick={() => openJob(j.id)}>{j.title}</a></div>
               <div className="muted small">{r.reason}{r.page && r.page !== 'Starting' ? ` (on ${r.page})` : ''} · {when(r.at)}</div>

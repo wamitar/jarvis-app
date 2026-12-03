@@ -84,8 +84,11 @@ export interface LiveJob {
   startedAt?: string; endedAt?: string
 }
 export interface LiveRun { running: boolean; startedAt: string; endedAt?: string; jobs: LiveJob[] }
+/** Why an auto-apply run flagged a job; see flagTag() in shared/flags.ts. */
+export type FlagTag = 'robot' | 'already-applied' | 'account' | 'check-submitted' | 'needs-answer' | 'other'
 export interface AutoApplyResult {
   jobId: string; outcome: 'applied' | 'flagged' | 'dryrun'; reason: string; page: string; at: string; shot: string
+  tag?: FlagTag          // category of a flag; derived from reason when absent
   questions?: string[]   // required questions the app could not answer, word for word, so the user can answer them once
   notes?: { q: string; a: string; why: string }[]   // best-guess answers the app gave, for the user to check
 }
