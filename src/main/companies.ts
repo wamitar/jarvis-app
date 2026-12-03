@@ -88,7 +88,8 @@ export const BOARDS: Board[] = [
   b('Microsoft', 'eightfold', 'apply.careers.microsoft.com|microsoft.com|pcsx'), b('Netflix', 'eightfold', 'explore.jobs.netflix.net|netflix.com|v2'),
   b('Ford', 'oracle', 'efds.fa.em5.oraclecloud.com|CX_1'), b('Honeywell', 'oracle', 'ibqbjb.fa.ocs.oraclecloud.com|CX_1'), b('Bosch', 'smartrecruiters', 'BoschGroup'),
   // AI labs and more large hardware employers
-  b('OpenAI', 'ashby', 'openai'), b('Anthropic', 'greenhouse', 'anthropic'), b('xAI', 'greenhouse', 'xai'), b('Cerebras', 'ashby', 'cerebras'),
+  b('OpenAI', 'ashby', 'openai'), b('Anthropic', 'greenhouse', 'anthropic'), b('Cerebras', 'ashby', 'cerebras'),
+  // xAI: its Greenhouse board (xai) was taken down (API and page 404 on 2026-12-02) and no other public board was found, so it is not read.
   b('Intel', 'workday', 'intel|wd1|External'), b('Qualcomm', 'workday', 'qualcomm|wd12|External'), b('Samsung', 'workday', 'sec|wd3|Samsung_Careers'),
   b('Cisco', 'workday', 'cisco|wd5|Cisco_Careers'), b('Broadcom', 'workday', 'broadcom|wd1|External_Career'), b('Marvell', 'workday', 'marvell|wd1|MarvellCareers'),
   b('GlobalFoundries', 'workday', 'globalfoundries|wd1|External'), b('Microchip', 'workday', 'microchiphr|wd5|External'), b('Logitech', 'workday', 'logitech|wd5|Logitech'),
