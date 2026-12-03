@@ -5,14 +5,13 @@ import { useCallback, useEffect, useState } from 'react'
 import type { AppState } from '../../shared/api'
 import type { Activity, Job, LiveRun, RefreshProgress, Usage } from '../../shared/types'
 import { JobsPage } from './pages/Jobs'
-import { TrackerPage } from './pages/Tracker'
-import { StatusPage } from './pages/StatusPage'
+import { ApplicationsPage } from './pages/ApplicationsPage'
 import { ResumePage } from './pages/ResumePage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
 
 export type Toast = (msg: string, err?: boolean) => void
-export type PageId = 'jobs' | 'status' | 'tracker' | 'resume' | 'profile' | 'settings'
+export type PageId = 'jobs' | 'applications' | 'resume' | 'profile' | 'settings'
 export const errText = (e: unknown): string => String((e as Error)?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 const fmt = (n: number): string => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n))
@@ -66,7 +65,7 @@ export function App() {
   const active = jobs.filter(j => ['new', 'saved', 'tailored'].includes(j.status))
   const tracked = jobs.filter(j => ['applied', 'interview', 'offer', 'rejected'].includes(j.status)).length
   const openJob = (id: string): void => { setSelected(id); setPage('jobs') }
-  const nav: [PageId, string, string?][] = [['jobs', 'Jobs', String(active.length || '')], ['status', 'Status', activity.working ? '●' : ''], ['tracker', 'Tracker', String(tracked || '')], ['resume', 'Resume'], ['profile', 'Profile'], ['settings', 'Settings']]
+  const nav: [PageId, string, string?][] = [['jobs', 'Jobs', String(active.length || '')], ['applications', 'Applications', activity.working ? '●' : String(tracked || '')], ['resume', 'Resume'], ['profile', 'Profile'], ['settings', 'Settings']]
 
   return (
     <div className="app">
@@ -105,8 +104,7 @@ export function App() {
           <div className="progress-label num">{progress.stage}: {progress.detail} ({progress.done}/{progress.total})</div>
         </>)}
         {page === 'jobs' && <JobsPage state={state} jobs={jobs} selected={selected} setSelected={setSelected} reload={reload} notify={notify} busy={!!progress} go={setPage} />}
-        {page === 'status' && <StatusPage state={state} jobs={jobs} activity={activity} reload={reload} openJob={openJob} />}
-        {page === 'tracker' && <TrackerPage jobs={jobs} reload={reload} openJob={openJob} gmailEmail={state.gmail.email} autoApply={state.autoApply || {}} />}
+        {page === 'applications' && <ApplicationsPage state={state} jobs={jobs} activity={activity} reload={reload} openJob={openJob} gmailEmail={state.gmail.email} autoApply={state.autoApply || {}} />}
         {page === 'resume' && <ResumePage state={state} reload={reload} notify={notify} go={setPage} />}
         {page === 'profile' && <ProfilePage state={state} reload={reload} notify={notify} />}
         {page === 'settings' && <SettingsPage state={state} reload={reload} notify={notify} />}

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { AppState } from '../../../shared/api'
 import type { Board, Settings, WorkdayLogin } from '../../../shared/types'
 import { errText, type Toast } from '../App'
+import { Section, More } from '../components/Section'
 
 const BIG_TECH = ['Amazon', 'AMD', 'Apple', 'Google', 'Microsoft', 'Netflix', 'NVIDIA', 'Intel', 'Qualcomm', 'OpenAI', 'Anthropic', 'SpaceX']
 // Sites that forbid or block automated readers. The app links to their own search instead.
@@ -71,37 +72,65 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
 
   return (
     <div className="page narrow">
-      <div className="head"><div><h1>Settings</h1><p>{state.lastRefresh ? `Jobs last refreshed ${new Date(state.lastRefresh).toLocaleString()}.` : 'Jobs have not been refreshed yet.'}</p></div></div>
+      <div className="head"><div><h1>Settings</h1></div></div>
 
-      <div className="card"><h3>AI</h3>
+      <Section title="AI" hint="Which AI does the work, and how heavy a model to use for each job.">
         <label className="f" style={{ marginBottom: 10 }}><span>AI that does the work</span>
           <select style={{ width: '100%' }} value={s.aiProvider || 'claude'} onChange={e => save({ ...s, aiProvider: e.target.value as Settings['aiProvider'] }, e.target.value === 'codex' ? 'Using Codex (your ChatGPT plan) from now on.' : 'Using Claude from now on.')}>
             <option value="claude">Claude (Claude Code sign-in, your Claude plan)</option>
             <option value="codex">ChatGPT (Codex sign-in, your ChatGPT plan)</option>
           </select></label>
-        <p className="muted" style={{ marginBottom: 10 }}>{codex
-          ? 'The app uses the Codex sign-in on this Mac, so usage counts against your ChatGPT plan. Codex runs with every tool switched off: it only reads and answers.'
-          : 'The app uses the Claude Code sign-in on this Mac, so usage counts against your Claude plan.'} There is no API key and no extra bill. Model choices below are matched between the two: light, balanced, strongest.{codex ? ' Codex uses the newest version of each (e.g. GPT-6.2-Sol) that your Codex install supports, falling back to the one before (GPT-6.1-Sol).' : ''}</p>
         <div className="grid2">
           <label className="f"><span>Model for scoring jobs</span>
             <select style={{ width: '100%' }} value={s.scoreModel} onChange={e => save({ ...s, scoreModel: e.target.value })}><option value="haiku">{codex ? 'GPT Luna' : 'Haiku'} (lightest on your plan)</option><option value="sonnet">{codex ? 'GPT Sol' : 'Sonnet'}</option><option value="opus">{codex ? 'GPT Astra' : 'Opus'}</option></select></label>
           <label className="f"><span>Model for resumes and answers</span>
             <select style={{ width: '100%' }} value={s.writeModel} onChange={e => save({ ...s, writeModel: e.target.value })}><option value="haiku">{codex ? 'GPT Luna' : 'Haiku'}</option><option value="sonnet">{codex ? 'GPT Sol' : 'Sonnet'} (recommended)</option><option value="opus">{codex ? 'GPT Astra' : 'Opus'} (heaviest on your plan)</option></select></label>
         </div>
-        <div style={{ marginTop: 12 }}><button className="btn" onClick={rescore} disabled={busy}>{busy && <span className="spin" />}Rescore all jobs</button>
-          <span className="muted small" style={{ marginLeft: 10 }}>Clears every score and scores again. Use after you change your resume.</span></div>
-      </div>
+        <div className="rowx" style={{ marginTop: 12 }}>
+          <button className="btn" onClick={rescore} disabled={busy}>{busy && <span className="spin" />}Score all jobs again</button>
+          <span className="muted small">Clears every score and scores again. Use after you change your resume.</span>
+        </div>
+        <div className="rowx" style={{ marginTop: 12 }}>
+          <span className="muted small">{(state.usage.input + state.usage.output).toLocaleString()} tokens used, {state.usage.calls.toLocaleString()} calls so far.</span>
+          {!confirmReset
+            ? <button className="btn ghost sm" onClick={() => setConfirmReset(true)}>Reset token count</button>
+            : <><button className="btn primary sm" onClick={resetTokens}>Yes, reset to zero</button><button className="btn ghost sm" onClick={() => setConfirmReset(false)}>Cancel</button></>}
+        </div>
+        <More summary="How the AI is used">
+          <p className="muted" style={{ marginBottom: 10 }}>{codex
+            ? 'The app uses the Codex sign-in on this Mac, so usage counts against your ChatGPT plan. Codex runs with every tool switched off: it only reads and answers.'
+            : 'The app uses the Claude Code sign-in on this Mac, so usage counts against your Claude plan.'} There is no API key and no extra bill. Model choices are matched between the two: light, balanced, strongest.{codex ? ' Codex uses the newest version of each (e.g. GPT-6.2-Sol) that your Codex install supports, falling back to the one before (GPT-6.1-Sol).' : ''}</p>
+          <p className="muted">The tokens-used counter at the bottom left adds up every AI call since it was last reset. Resetting only sets the counter back to zero; it does not change your plan's limits.</p>
+        </More>
+      </Section>
 
-      <div className="card"><h3>Job site login</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>Most employers make you create an account before applying (Workday, SuccessFactors and others). Store one email and password here and the app uses them on every job site it opens for an application.</p>
-        <ul className="plain small muted" style={{ marginBottom: 12 }}>
-          <li><b>Stored once.</b> The password is kept in your Mac Keychain, not in the app's database, and is never shown again or sent to the AI.</li>
-          <li><b>Sign-in pages.</b> On any job site's sign-in form the app types the email and password and presses Sign In, once. If the site rejects it, the app stops trying there so the account cannot get locked.</li>
-          <li><b>New accounts.</b> On a create-account form it fills the email, password and confirm-password. On Workday it can also press Create Account (below); on other sites you press the button.</li>
-          <li><b>Where it is typed.</b> Only on a secure (https) page reached from a job you chose to pre-fill.</li>
-          <li><b>Then the form.</b> Once you are in, it fills each application page as it appears. Submit is always yours.</li>
-        </ul>
-        <div className="grid2">
+      <Section title="Connections" hint="Gmail (Workday verification emails, LinkedIn job alerts and rejection checks) and the login the app uses on job sites.">
+        <h3>Gmail</h3>
+        <div className="rowx" style={{ marginTop: 6 }}>
+          {!gm && <button className="btn primary" onClick={connectGm} disabled={gmBusy || !gmId.trim() || !gmSecret.trim()}>{gmBusy && <span className="spin" />}{gmBusy ? 'Finish in your browser…' : 'Connect Gmail'}</button>}
+          {gm && <button className="btn" onClick={disconnectGm}>Disconnect</button>}
+          <span className={'pill' + (gm ? ' good' : '')}>{gm ? `Connected read-only: ${gm}` : 'Not connected'}</span>
+        </div>
+        {!gm && <div className="grid2" style={{ marginTop: 12 }}>
+          <label className="f"><span>OAuth client ID</span><input autoComplete="off" value={gmId} placeholder="….apps.googleusercontent.com" onChange={e => setGmId(e.target.value)} /></label>
+          <label className="f"><span>OAuth client secret</span><input type="password" autoComplete="off" value={gmSecret} onChange={e => setGmSecret(e.target.value)} /></label>
+        </div>}
+        <label className="check small" style={{ marginTop: 12, alignItems: 'flex-start' }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.useLinkedInAlerts !== false} onChange={e => save({ ...s, useLinkedInAlerts: e.target.checked })} />
+          <span><b>LinkedIn job alerts (needs Gmail).</b> Reads the job-alert emails LinkedIn sends you. LinkedIn itself is never opened.</span>
+        </label>
+        <More summary="About Gmail and LinkedIn alerts">
+          <p className="muted" style={{ marginBottom: 10 }}>Job sites often email a code or a link before you can sign in. With Gmail connected, auto-apply reads that email and finishes the step itself instead of stopping.</p>
+          <ul className="plain small muted" style={{ marginBottom: 12 }}>
+            <li><b>Read-only.</b> Google grants only the <code>gmail.readonly</code> permission: the app can never send, change or delete mail.</li>
+            <li><b>Narrow use.</b> It only looks at mail that arrived after the application started, from a job site, about verifying. Nothing is sent to the AI.</li>
+            <li><b>Your own Google client.</b> Create a free OAuth client (Desktop app) in Google Cloud and paste its ID and secret here. Steps are in REMOTE_AUTOMATION.md in the app folder. The sign-in token is kept in your Mac Keychain.</li>
+          </ul>
+          <p className="muted small">LinkedIn alerts: a job also found on the company's careers site uses that copy; the rest link to LinkedIn for you to apply there. To get more: on LinkedIn, search e.g. "mechanical engineering intern", set a place, and turn on the job alert (daily, by email).</p>
+        </More>
+
+        <h3 style={{ marginTop: 20 }}>Job site login</h3>
+        <div className="grid2" style={{ marginTop: 6 }}>
           <label className="f"><span>Email</span><input type="email" autoComplete="off" value={wdEmail} onChange={e => setWdEmail(e.target.value)} /></label>
           <label className="f"><span>{wd.hasPassword ? 'New password (leave empty to keep the saved one)' : 'Password'}</span>
             <input type="password" autoComplete="new-password" value={wdPass} placeholder={wd.hasPassword ? 'Saved in Keychain' : 'At least 8 characters, with a capital, a digit and a symbol'} onChange={e => setWdPass(e.target.value)} /></label>
@@ -111,12 +140,25 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
           {wd.hasPassword && <button className="btn" onClick={clearWd}>Remove login</button>}
           <span className={'pill' + (wd.hasPassword ? ' good' : '')}>{wd.hasPassword ? `Saved for ${wd.email}` : 'No login saved'}</span>
         </div>
-        <label className="rowx small" style={{ marginTop: 12, alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <input type="checkbox" style={{ width: 'auto', marginTop: 3 }} checked={s.workdayAutoCreate} onChange={e => save({ ...s, workdayAutoCreate: e.target.checked }, e.target.checked ? 'The app will press Create Account for you.' : 'You press Create Account yourself.')} />
+        <More summary="How the login is used">
+          <p className="muted" style={{ marginBottom: 10 }}>Most employers make you create an account before applying (Workday, SuccessFactors and others). Store one email and password here and the app uses them on every job site it opens for an application.</p>
+          <ul className="plain small muted">
+            <li><b>Stored once.</b> The password is kept in your Mac Keychain, not in the app's database, and is never shown again or sent to the AI.</li>
+            <li><b>Sign-in pages.</b> On any job site's sign-in form the app types the email and password and presses Sign In, once. If the site rejects it, the app stops trying there so the account cannot get locked.</li>
+            <li><b>New accounts.</b> On a create-account form it fills the email, password and confirm-password. On Workday it can also press Create Account (see Auto-apply); on other sites you press the button.</li>
+            <li><b>Where it is typed.</b> Only on a secure (https) page reached from a job you chose to pre-fill.</li>
+            <li><b>Then the form.</b> Once you are in, it fills each application page as it appears. Submit is always yours.</li>
+          </ul>
+        </More>
+      </Section>
+
+      <Section title="Auto-apply" hint="What the app may do for you while filling an application. Submit is always yours.">
+        <label className="check small" style={{ alignItems: 'flex-start' }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoCreate} onChange={e => save({ ...s, workdayAutoCreate: e.target.checked }, e.target.checked ? 'The app will press Create Account for you.' : 'You press Create Account yourself.')} />
           <span>Create accounts for me: accept the site's agreement or privacy statement and press <b>Create Account</b> (Workday and SuccessFactors). This accepts that employer's terms on your behalf each time. Left off, the app fills the form and you accept and press the button. Email verification links and robot checks are always yours.</span>
         </label>
-        <label className="rowx small" style={{ marginTop: 10, alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <input type="checkbox" style={{ width: 'auto', marginTop: 3 }} checked={s.workdayAutoContinue !== false} onChange={e => save({ ...s, workdayAutoContinue: e.target.checked }, e.target.checked ? 'The app will press Save and Continue between pages.' : 'You press Save and Continue yourself.')} />
+        <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoContinue !== false} onChange={e => save({ ...s, workdayAutoContinue: e.target.checked }, e.target.checked ? 'The app will press Save and Continue between pages.' : 'You press Save and Continue yourself.')} />
           <span>Press <b>Save and Continue</b> for me after each page is filled. It holds back when a required field is still empty, and it stops at the Review page: <b>Submit</b> is always yours.</span>
         </label>
         <label className="rowx small" style={{ marginTop: 10, alignItems: 'center', flexWrap: 'nowrap' }}>
@@ -126,44 +168,24 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
             <option value="minimized">Minimized window (in the Dock)</option>
           </select>
         </label>
-      </div>
+      </Section>
 
-      <div className="card"><h3>Gmail for verification emails</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>Job sites often email a code or a link before you can sign in. With Gmail connected, auto-apply reads that email and finishes the step itself instead of stopping.</p>
-        <ul className="plain small muted" style={{ marginBottom: 12 }}>
-          <li><b>Read-only.</b> Google grants only the <code>gmail.readonly</code> permission: the app can never send, change or delete mail.</li>
-          <li><b>Narrow use.</b> It only looks at mail that arrived after the application started, from a job site, about verifying. Nothing is sent to the AI.</li>
-          <li><b>Your own Google client.</b> Create a free OAuth client (Desktop app) in Google Cloud and paste its ID and secret here. Steps are in REMOTE_AUTOMATION.md in the app folder. The sign-in token is kept in your Mac Keychain.</li>
-        </ul>
-        {!gm && <div className="grid2">
-          <label className="f"><span>OAuth client ID</span><input autoComplete="off" value={gmId} placeholder="….apps.googleusercontent.com" onChange={e => setGmId(e.target.value)} /></label>
-          <label className="f"><span>OAuth client secret</span><input type="password" autoComplete="off" value={gmSecret} onChange={e => setGmSecret(e.target.value)} /></label>
-        </div>}
-        <div className="rowx" style={{ marginTop: 12 }}>
-          {!gm && <button className="btn primary" onClick={connectGm} disabled={gmBusy || !gmId.trim() || !gmSecret.trim()}>{gmBusy && <span className="spin" />}{gmBusy ? 'Finish in your browser…' : 'Connect Gmail'}</button>}
-          {gm && <button className="btn" onClick={disconnectGm}>Disconnect</button>}
-          <span className={'pill' + (gm ? ' good' : '')}>{gm ? `Connected read-only: ${gm}` : 'Not connected'}</span>
-        </div>
-      </div>
-
-      <div className="card"><h3>Job sources</h3>
-        <p className="muted">{curated} company job boards are built in, plus Job Bank Canada for Ontario. They include Amazon, AMD, Apple, Google, Microsoft, Netflix, NVIDIA, OpenAI, Anthropic, SpaceX and Y Combinator-backed hardware companies. Household names such as SpaceX, Apple, NVIDIA and Boeing are searched across the USA and Canada. Other large employers and startups are kept in Canada, and in the USA only for California, Texas, Florida and New York City. Small companies are kept only for Ontario jobs. Meta and Tesla block automated readers, so add their postings with Add a job by link.</p>
-        <label className="rowx small" style={{ alignItems: 'flex-start', marginTop: 12 }}>
-          <input type="checkbox" style={{ width: 'auto', marginTop: 3 }} checked={s.useSimplify !== false} onChange={e => save({ ...s, useSimplify: e.target.checked })} />
+      <Section title="Job sources" hint={`${curated} company boards and Job Bank Canada are built in. Add more here.`}>
+        <label className="check small" style={{ alignItems: 'flex-start' }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.useSimplify !== false} onChange={e => save({ ...s, useSimplify: e.target.checked })} />
           <span><b>SimplifyJobs internship list.</b> A public, community-kept list of thousands of internships, linked straight to each company's own careers page (most of what shows up on LinkedIn). Well-known employers it reveals are added to the boards above automatically.</span>
         </label>
-        <label className="rowx small" style={{ alignItems: 'flex-start', marginTop: 8 }}>
-          <input type="checkbox" style={{ width: 'auto', marginTop: 3 }} checked={s.useLinkedInAlerts !== false} onChange={e => save({ ...s, useLinkedInAlerts: e.target.checked })} />
-          <span><b>LinkedIn job alerts (needs Gmail).</b> Reads the job-alert emails LinkedIn sends you. LinkedIn itself is never opened. A job also found on the company's careers site uses that copy; the rest link to LinkedIn for you to apply there. To get more: on LinkedIn, search e.g. "mechanical engineering intern", set a place, and turn on the job alert (daily, by email).</span>
-        </label>
-        <Coverage state={state} />
+        <More summary="What is searched">
+          <p className="muted">{curated} company job boards are built in, plus Job Bank Canada for Ontario. They include Amazon, AMD, Apple, Google, Microsoft, Netflix, NVIDIA, OpenAI, Anthropic, SpaceX and Y Combinator-backed hardware companies. Household names such as SpaceX, Apple, NVIDIA and Boeing are searched across the USA and Canada. Other large employers and startups are kept in Canada, and in the USA only for California, Texas, Florida and New York City. Small companies are kept only for Ontario jobs. Meta and Tesla block automated readers, so add their postings with Add a job by link.</p>
+        </More>
+
         <h3 style={{ marginTop: 16 }}>Add a company</h3>
         <p className="muted small" style={{ marginBottom: 8 }}>Works for companies whose careers page runs on Greenhouse, Lever or Ashby. The board id is the company part of the careers link, e.g. <b>boards.greenhouse.io/<u>acme</u></b> or <b>jobs.lever.co/<u>acme</u></b>.</p>
         <div className="rowx">
           <input style={{ width: 170 }} placeholder="Company name" value={nb.company} onChange={e => setNb({ ...nb, company: e.target.value })} />
           <select value={nb.ats} onChange={e => setNb({ ...nb, ats: e.target.value as Board['ats'] })}><option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="ashby">Ashby</option></select>
           <input style={{ width: 130 }} placeholder="Board id" value={nb.id} onChange={e => setNb({ ...nb, id: e.target.value })} />
-          <label className="rowx small"><input type="checkbox" style={{ width: 'auto' }} checked={nb.big} onChange={e => setNb({ ...nb, big: e.target.checked })} />Large employer</label>
+          <label className="check small"><input type="checkbox" checked={nb.big} onChange={e => setNb({ ...nb, big: e.target.checked })} />Large employer</label>
           <button className="btn" onClick={addBoard}>Add</button>
         </div>
         {s.customBoards.length > 0 && <table style={{ marginTop: 12 }}><tbody>
@@ -171,24 +193,18 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
             <tr key={i}><td>{b.company}</td><td className="muted">{b.ats} / {b.id}</td><td className="muted">{b.big ? 'USA and Canada' : 'Ontario only'}</td>
               <td style={{ textAlign: 'right' }}><button className="btn ghost sm" onClick={() => save({ ...s, customBoards: s.customBoards.filter((_, n) => n !== i) }, 'Removed.')}>Remove</button></td></tr>
           ))}</tbody></table>}
-      </div>
 
-      <div className="card"><h3>Adzuna (optional)</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>Adds a wider search of Ontario listings from smaller companies. It needs a free app id and key from developer.adzuna.com. Leave blank to skip it.</p>
-        <div className="grid2">
-          <label className="f"><span>App id</span><input value={s.adzunaAppId} onChange={e => setS({ ...s, adzunaAppId: e.target.value })} onBlur={() => save(s)} /></label>
-          <label className="f"><span>App key</span><input value={s.adzunaAppKey} onChange={e => setS({ ...s, adzunaAppKey: e.target.value })} onBlur={() => save(s)} /></label>
-        </div>
-      </div>
-
-      <div className="card"><h3>Token count</h3>
-        <p className="muted" style={{ marginBottom: 10 }}>The tokens-used counter at the bottom left adds up every AI call since it was last reset ({(state.usage.input + state.usage.output).toLocaleString()} tokens, {state.usage.calls.toLocaleString()} calls so far). Resetting only sets the counter back to zero; it does not change your plan's limits.</p>
-        <div className="rowx">
-          {!confirmReset
-            ? <button className="btn" onClick={() => setConfirmReset(true)}>Reset token count</button>
-            : <><button className="btn primary" onClick={resetTokens}>Yes, reset to zero</button><button className="btn ghost" onClick={() => setConfirmReset(false)}>Cancel</button></>}
-        </div>
-      </div>
+        <More summary="Optional: Adzuna for wider Ontario coverage">
+          <p className="muted" style={{ marginBottom: 10 }}>Adds a wider search of Ontario listings from smaller companies. It needs a free app id and key from developer.adzuna.com. Leave blank to skip it.</p>
+          <div className="grid2">
+            <label className="f"><span>App id</span><input value={s.adzunaAppId} onChange={e => setS({ ...s, adzunaAppId: e.target.value })} onBlur={() => save(s)} /></label>
+            <label className="f"><span>App key</span><input value={s.adzunaAppKey} onChange={e => setS({ ...s, adzunaAppKey: e.target.value })} onBlur={() => save(s)} /></label>
+          </div>
+        </More>
+        <More summary="Coverage of company boards">
+          <Coverage state={state} />
+        </More>
+      </Section>
     </div>
   )
 }

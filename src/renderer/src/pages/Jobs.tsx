@@ -10,7 +10,9 @@ import { resumeToText } from '../../../shared/types'
 import { FLAG_TAG_LABEL, flagTag } from '../../../shared/flags'
 import { ResumeEditor } from '../components/ResumeEditor'
 import { errText, type PageId, type Toast } from '../App'
-import { STATUS_LABEL } from './Tracker'
+import { STATUS_LABEL } from '../labels'
+import { Menu, MenuItem } from '../components/Menu'
+import { More } from '../components/Section'
 import { BLOCKED } from './SettingsPage'
 
 const SITE_LABEL: Record<string, string> = { workday: 'Workday', successfactors: 'SuccessFactors', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', linkedin: 'LinkedIn alert' }
@@ -68,13 +70,6 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
   }).sort(noScores ? newest : () => 0), [jobs, q, region, site, show, minScore, noScores, hideFlagged, auto, bigTech])
   const current = jobs.find(j => j.id === selected) || null
   const filtered = !!q || show !== 'open' || region !== 'all' || site !== 'all' || minScore !== 0 || bigTech
-  const flagCount = Object.values(auto).filter(r => r.outcome !== 'applied').length
-  const clearFlags = async (): Promise<void> => {
-    await window.api.clearAllAutoApplyFlags()
-    setAuto(a => Object.fromEntries(Object.entries(a).filter(([, r]) => r.outcome === 'applied')))
-    if (show === 'flagged') setShow('open')
-    notify(`Cleared ${flagCount} auto-apply ${flagCount === 1 ? 'mark' : 'marks'}.`)
-  }
   // Auto-apply takes every job under the current filters that has not been applied to, hidden, or flagged.
   const autoTargets = visible.filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && !auto[j.id])
   const runAuto = async (): Promise<void> => {
@@ -82,7 +77,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
     try {
       const r = await window.api.autoApply(autoTargets.map(j => j.id))
       await reload()
-      setSummary(`Auto-apply finished. Applied to ${r.applied}. Flagged ${r.flagged}${r.flagged ? ' (choose "Flagged by auto-apply" to see them)' : ''}.${r.left ? ` ${r.left} not started (stopped).` : ''}`)
+      setSummary(`Auto-apply finished. Applied to ${r.applied}. Needs you: ${r.flagged}${r.flagged ? ' (choose "Needs you" in the status filter to see them)' : ''}.${r.left ? ` ${r.left} not started (stopped).` : ''}`)
     } catch (e) { await reload(); notify(errText(e), true) }
   }
 
@@ -91,7 +86,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
     try {
       const r = await window.api.refresh(recheckRejected)
       await reload()
-      setSummary(`Checked ${r.fetched.toLocaleString()} postings. ${r.passed} matched your rules and ${r.added} ${r.added === 1 ? 'is' : 'are'} new.${r.removed ? ` ${r.removed} older ${r.removed === 1 ? 'job was' : 'jobs were'} removed because ${r.removed === 1 ? 'it no longer fits' : 'they no longer fit'} your rules (location, U.S. persons only, or term length).` : ''}${r.closed ? ` ${r.closed} closed ${r.closed === 1 ? 'posting was' : 'postings were'} hidden.` : ''} Nothing was sent to ${ai()}: press Score when you want match scores.`)
+      setSummary(`Checked ${r.fetched.toLocaleString()} postings. ${r.passed} matched your rules and ${r.added} ${r.added === 1 ? 'is' : 'are'} new.${r.removed ? ` ${r.removed} older ${r.removed === 1 ? 'job was' : 'jobs were'} removed because ${r.removed === 1 ? 'it no longer fits' : 'they no longer fit'} your rules (location, U.S. persons only, or term length).` : ''}${r.closed ? ` ${r.closed} closed ${r.closed === 1 ? 'posting was' : 'postings were'} hidden.` : ''} Nothing was sent to ${ai()}: choose Score jobs (under More) when you want match scores.`)
       setErrors(r.errors)
     } catch (e) { notify(errText(e), true) }
   }
@@ -106,21 +101,23 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
     await window.api.updateJob(j.id, { status })
     if (selected === j.id && (status === 'hidden' || status === 'applied')) setSelected(null)
     await reload()
-    notify(status === 'hidden' ? `Removed "${j.title}". Find it under Hidden to bring it back.` : status === 'applied' ? `Marked "${j.title}" as applied. It is now in the Tracker.` : 'Moved back to your list.')
+    notify(status === 'hidden' ? `Removed "${j.title}". Find it under Hidden to bring it back.` : status === 'applied' ? `Marked "${j.title}" as applied. It is now under Applications.` : 'Moved back to your list.')
   }
 
   return (
     <>
       <div style={{ padding: '4px 20px 0 20px' }}>
         <div className="head" style={{ marginBottom: 8 }}>
-          <div><h1>Jobs</h1><p>Mechanical engineering internships and co-ops: large employers and hardware startups in the USA and Canada, any company in Ontario.</p></div>
+          <div><h1>Jobs</h1><p className="muted small">{state.lastRefresh ? `Last refreshed ${new Date(state.lastRefresh).toLocaleString()}` : 'Not refreshed yet'}</p></div>
           <div className="rowx">
-            <button className="btn" onClick={() => setAdding(a => !a)}>Add a job by link</button>
-            {!noScores && <button className="btn" onClick={score} disabled={busy || !unscored || !state.hasResume} title={state.hasResume ? `About ${Math.ceil(unscored / 15)} ${ai()} calls` : 'Add your resume first'}>
-              {unscored ? `Score ${unscored} unscored ${unscored === 1 ? 'job' : 'jobs'} with ${ai()}` : 'All jobs scored'}</button>}
-            <button className="btn" onClick={() => setConfirmAuto(true)} disabled={busy || !autoTargets.length || !state.hasResume} title="Tailors, fills and submits every job under the current filters">Auto-apply to {autoTargets.length} {autoTargets.length === 1 ? 'job' : 'jobs'}</button>
-            <button className="btn" onClick={() => refresh(true)} disabled={busy} title="Gets jobs and also re-reads postings turned down in the last two weeks, against your current profile and rules. Slower than Get jobs.">Recheck filtered-out jobs</button>
             <button className="btn primary" onClick={() => refresh()} disabled={busy}>{busy && <span className="spin" />}{busy ? 'Working…' : 'Get jobs'}</button>
+            <Menu label="More">
+              <MenuItem onClick={() => setAdding(a => !a)}>Add a job by link</MenuItem>
+              {!noScores && <MenuItem onClick={score} disabled={busy || !unscored || !state.hasResume} title={state.hasResume ? `About ${Math.ceil(unscored / 15)} ${ai()} calls` : 'Add your resume first'}>
+                {unscored ? `Score jobs (${unscored} unscored)` : 'Score jobs (all scored)'}</MenuItem>}
+              <MenuItem onClick={() => refresh(true)} disabled={busy} title="Gets jobs and also re-reads postings turned down in the last two weeks, against your current profile and rules. Slower than Get jobs.">Re-check turned-down jobs</MenuItem>
+              <MenuItem onClick={() => setConfirmAuto(true)} disabled={busy || !autoTargets.length || !state.hasResume} title="Tailors, fills and submits every job under the current filters">Auto-apply to {autoTargets.length} {autoTargets.length === 1 ? 'job' : 'jobs'}…</MenuItem>
+            </Menu>
           </div>
         </div>
         {!state.hasResume && !noScores && <div className="banner info"><span>Add your resume so {ai()} can score how well each job fits you.</span><button className="btn sm" onClick={() => go('resume')}>Add resume</button></div>}
@@ -130,9 +127,9 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
           <div className="dialog-back" role="presentation" onClick={() => setConfirmAuto(false)}>
             <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="auto-title" onClick={e => e.stopPropagation()}>
               <h2 id="auto-title">Auto-apply to {autoTargets.length} {autoTargets.length === 1 ? 'job' : 'jobs'}?</h2>
-              <p>For each job under your current filters, the app tailors your resume and cover letter, fills the application, and <b>presses Submit</b>. Submitted applications cannot be taken back.</p>
+              <p>For each job under your current filters, the app tailors your resume, fills the application and <b>presses Submit</b>. This cannot be undone.</p>
               <ul className="plain small">{autoTargets.slice(0, 6).map(j => <li key={j.id}>{j.company}: {j.title}</li>)}{autoTargets.length > 6 && <li className="muted">and {autoTargets.length - 6} more</li>}</ul>
-              <p className="small muted">Uses about 3 to 6 {ai()} calls per job. A job is skipped and flagged if it takes over 8 minutes, or shows a robot check, an email verification, an error, or a required question it cannot answer. Stop everything (bottom left) ends the run.</p>
+              <p className="small muted">About 3 to 6 {ai()} calls per job. A job that stalls (over 8 minutes, robot check, email verification, error or a question it cannot answer) is skipped and marked Needs you. Stop everything (bottom left) ends the run.</p>
               <div className="rowx" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
                 <button className="btn" onClick={() => setConfirmAuto(false)} autoFocus>Cancel</button>
                 <button className="btn primary" onClick={runAuto}>Start and submit</button>
@@ -146,18 +143,19 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
         <div className="list">
           <div className="filters">
             <input placeholder="Search title, company, place" value={q} onChange={e => setQ(e.target.value)} />
-            <select value={show} onChange={e => setShow(e.target.value as typeof show)}><option value="open">Not applied yet</option><option value="new">New only</option><option value="saved">Saved or tailored</option><option value="applied">Applied</option><option value="flagged">Flagged by auto-apply</option><option value="hidden">Hidden (not interested)</option></select>
+            <select value={show} onChange={e => setShow(e.target.value as typeof show)}><option value="open">Not applied yet</option><option value="new">New only</option><option value="saved">Tailored or saved</option><option value="applied">Applied</option><option value="flagged">Needs you</option><option value="hidden">Hidden (not interested)</option></select>
             <select value={region} onChange={e => setRegion(e.target.value)}><option value="all">Everywhere</option><option value="ontario">Ontario</option><option value="canada">Rest of Canada</option><option value="usa">USA</option><option value="uk">UK</option><option value="other">Europe / other</option></select>
             <select value={site} onChange={e => setSite(e.target.value)} title="The job site the application is on">
               <option value="all">Any site</option>
               {[...Object.keys(SITE_LABEL), 'other'].filter(k => jobs.some(j => siteOf(j) === k)).map(k => <option key={k} value={k}>{SITE_LABEL[k] || 'Other sites'}</option>)}
             </select>
             {!noScores && <select value={minScore} onChange={e => setMinScore(Number(e.target.value))}><option value={0}>Any match</option><option value={50}>50+</option><option value={75}>75+</option></select>}
-            <label className="rowx small" title="Only Apple, Google, Amazon, Microsoft, Meta, NVIDIA, Tesla, SpaceX and other large tech companies"><input type="checkbox" style={{ width: 'auto' }} checked={bigTech} onChange={e => setBigTech(e.target.checked)} />Big Tech</label>
-            <label className="rowx small" title={`Hides ${ai()}'s scores and lists the newest jobs first`}><input type="checkbox" style={{ width: 'auto' }} checked={noScores} onChange={e => setNoScores(e.target.checked)} />Ignore scores</label>
-            {show !== 'flagged' && <label className="rowx small" title="Leaves jobs auto-apply flagged out of this list. They are still under Flagged by auto-apply."><input type="checkbox" style={{ width: 'auto' }} checked={hideFlagged} onChange={e => setHideFlagged(e.target.checked)} />Hide flagged</label>}
+            <Menu label="View">
+              <label className="check small" style={{ padding: '6px 10px' }} title="Only Apple, Google, Amazon, Microsoft, Meta, NVIDIA, Tesla, SpaceX and other large tech companies"><input type="checkbox" checked={bigTech} onChange={e => setBigTech(e.target.checked)} />Big tech</label>
+              <label className="check small" style={{ padding: '6px 10px' }} title={`Hides ${ai()}'s scores and lists the newest jobs first`}><input type="checkbox" checked={noScores} onChange={e => setNoScores(e.target.checked)} />Ignore scores</label>
+              {show !== 'flagged' && <label className="check small" style={{ padding: '6px 10px' }} title="Leaves jobs that need you out of this list. They are still under Needs you."><input type="checkbox" checked={hideFlagged} onChange={e => setHideFlagged(e.target.checked)} />Hide jobs that need you</label>}
+            </Menu>
             {filtered && <button className="btn ghost sm" onClick={() => { setQ(''); setShow('open'); setRegion('all'); setSite('all'); setMinScore(0); setBigTech(false) }} title="Back to every job you have not applied to">Clear filters</button>}
-            {flagCount > 0 && <button className="btn ghost sm" onClick={clearFlags} title="Removes every auto-apply mark (flagged, failed, dry run) so those jobs can be auto-applied again. Real applications are kept.">Clear {flagCount} auto-apply {flagCount === 1 ? 'mark' : 'marks'}</button>}
           </div>
           {visible.length === 0 && <div className="empty"><h2>{jobs.length ? 'No jobs match these filters' : 'No jobs yet'}</h2><p>{jobs.length ? 'Loosen a filter above.' : 'Press Get jobs to search about ' + state.boards.length + ' company job boards. The first run takes a few minutes.'}</p></div>}
           {visible.map(j => {
@@ -167,7 +165,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
                 onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected(j.id) } }}>
                 {!noScores && <div className={'score' + scoreClass(j.score)}>{j.score ?? '–'}</div>}
                 <div><div className="t">{j.title}</div><div className="c">{j.company} · {j.location || 'Location not given'}</div>
-                  <div style={{ marginTop: 4 }}><span className="pill">{REGION_LABEL[j.region]}</span>{j.status !== 'new' && <span className="pill accent">{STATUS_LABEL[j.status]}</span>}{(auto[j.id]?.outcome === 'flagged' || auto[j.id]?.outcome === 'dryrun') && <span className="pill flag" title={auto[j.id].reason}>{auto[j.id].outcome === 'flagged' && flagTag(auto[j.id]) !== 'other' ? FLAG_TAG_LABEL[flagTag(auto[j.id])] : 'Flagged: ' + auto[j.id].reason.slice(0, 40)}</span>}</div></div>
+                  <div style={{ marginTop: 4 }}><span className="pill">{REGION_LABEL[j.region]}</span>{j.status !== 'new' && <span className="pill accent">{STATUS_LABEL[j.status]}</span>}{(auto[j.id]?.outcome === 'flagged' || auto[j.id]?.outcome === 'dryrun') && <span className="pill flag" title={auto[j.id].reason}>{auto[j.id].outcome === 'flagged' && flagTag(auto[j.id]) !== 'other' ? FLAG_TAG_LABEL[flagTag(auto[j.id])] : 'Needs you: ' + auto[j.id].reason.slice(0, 40)}</span>}</div></div>
                 <div className="acts">
                   {j.status === 'hidden'
                     ? <button className="icon ok" title="Bring back" aria-label={`Bring back ${j.title}`} onClick={e => quick(e, j, 'new')}>↩</button>
@@ -197,9 +195,11 @@ function AddJob({ notify, done }: { notify: Toast; done: (id: string | null) => 
   return (
     <div className="card" style={{ marginBottom: 14 }}>
       <h3>Add a job from anywhere</h3>
-      <p className="muted small" style={{ marginBottom: 8 }}>For postings on LinkedIn, Indeed or a company site. Paste the link. If the site blocks the app from reading it, also paste the posting text.</p>
-      <p className="muted small" style={{ marginBottom: 8 }}>Meta and Tesla do not allow apps to read their job sites. Browse them yourself and paste the posting link here: {BLOCKED.map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
-      <div className="stack">
+      <p className="muted small" style={{ marginBottom: 8 }}>Paste a posting link. If the site blocks the app, also paste the posting text.</p>
+      <More summary="Which sites can't be read?">
+        <p className="muted small" style={{ marginBottom: 8 }}>Works for LinkedIn, Indeed or a company site. Meta and Tesla do not allow apps to read their job sites. Browse them yourself and paste the posting link here: {BLOCKED.map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
+      </More>
+      <div className="stack" style={{ marginTop: 8 }}>
         <input placeholder="https://…" value={url} onChange={e => setUrl(e.target.value)} />
         <textarea rows={3} placeholder="Posting text (optional if the link can be read)" value={text} onChange={e => setText(e.target.value)} />
         <div className="rowx"><button className="btn primary" onClick={add} disabled={busy || (!url.trim() && !text.trim())}>{busy && <span className="spin" />}Add job</button><button className="btn ghost" onClick={() => done(null)}>Cancel</button></div>
@@ -224,8 +224,8 @@ function JobDetail({ job, flag, clearFlag, noScores, state, reload, notify, go }
         {!noScores && <div className={'score' + scoreClass(job.score)} style={{ width: 52, height: 52, fontSize: 16, flex: 'none' }}>{job.score ?? '–'}</div>}
       </div>
       {flag && flag.outcome !== 'applied' && (
-        <div className="banner warn" style={{ marginTop: 12 }}><span><b>Auto-apply skipped this job:</b> {flag.reason}{flag.page ? ` (on "${flag.page}")` : ''}, {new Date(flag.at).toLocaleString()}.</span>
-          <span className="rowx">{flag.shot && <button className="btn sm" onClick={() => window.api.showAutoApplyShot(job.id)}>Show screenshot</button>}<button className="btn ghost sm" onClick={clearFlag}>Clear flag</button></span></div>
+        <div className="banner warn" style={{ marginTop: 12 }}><span><b>Needs you:</b> {flag.reason}{flag.page ? ` (on "${flag.page}")` : ''}, {new Date(flag.at).toLocaleString()}.</span>
+          <span className="actions">{flag.shot && <button className="btn sm" onClick={() => window.api.showAutoApplyShot(job.id)}>Show screenshot</button>}<button className="btn ghost sm" onClick={clearFlag}>Clear flag</button></span></div>
       )}
       {flag && <GuessNotes notes={flag.notes} />}
       {flag && flag.outcome !== 'applied' && flag.questions && flag.questions.length > 0 && (
@@ -239,7 +239,7 @@ function JobDetail({ job, flag, clearFlag, noScores, state, reload, notify, go }
       </div>
       <div className="tabs">
         <button className={tab === 'posting' ? 'on' : ''} onClick={() => setTab('posting')}>Posting</button>
-        <button className={tab === 'resume' ? 'on' : ''} onClick={() => setTab('resume')}>Tailored resume{tailored?.pdfPath ? ' ✓' : ''}</button>
+        <button className={tab === 'resume' ? 'on' : ''} onClick={() => setTab('resume')}>Tailored resume{tailored?.pdfPath && <span className="pill good" style={{ marginLeft: 6, marginRight: 0 }}>Tailored</span>}</button>
         <button className={tab === 'apply' ? 'on' : ''} onClick={() => setTab('apply')}>Apply</button>
       </div>
       {tab === 'posting' && (<>
@@ -310,7 +310,7 @@ function ResumeTab({ job, state, tailored, setTailored, reload, notify, go }: { 
   const controls = (
     <div className="rowx">
       <button className={'btn' + (tailored ? '' : ' primary')} onClick={run} disabled={!!busy}>{busy === 'tailor' && <span className="spin" />}{busy === 'tailor' ? `${ai()} is writing… about a minute` : tailored ? 'Tailor again' : 'Tailor my resume for this job'}</button>
-      <label className="rowx small"><input type="checkbox" style={{ width: 'auto' }} checked={withCover} onChange={e => setWithCover(e.target.checked)} />Also write a cover letter</label>
+      <label className="check small"><input type="checkbox" checked={withCover} onChange={e => setWithCover(e.target.checked)} />Also write a cover letter</label>
     </div>
   )
   if (!tailored || !draft) return <div><p className="muted" style={{ marginBottom: 12 }}>{ai()} rewords and reorders your resume for this posting. It is told never to add experience, skills or numbers you do not have, and the app flags anything that looks new.</p>{controls}</div>
@@ -318,7 +318,7 @@ function ResumeTab({ job, state, tailored, setTailored, reload, notify, go }: { 
   return (
     <div>
       {controls}
-      {tailored.warnings.length > 0 && <div className="banner warn" style={{ marginTop: 14, display: 'block' }}><b>Check these before you send it.</b> They do not appear in your original resume:
+      {tailored.warnings.length > 0 && <div className="banner warn block" style={{ marginTop: 14 }}><b>Check these before you send it.</b> They do not appear in your original resume:
         <ul className="plain small" style={{ marginTop: 4 }}>{tailored.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
       {tailored.changes.length > 0 && <div className="card" style={{ marginTop: 14 }}><h3>What {ai()} changed</h3><ul className="plain">{tailored.changes.map((c, i) => <li key={i}>{c}</li>)}</ul></div>}
       <div className="rowx" style={{ margin: '16px 0 10px', justifyContent: 'space-between' }}>
@@ -352,7 +352,9 @@ function ApplyTab({ job, ownPdf, tailored, setStatus, notify, goResume }: { job:
       {!tailored && (ownPdf
         ? <div className="banner info"><span>No tailored resume for this job, so your own resume ({ownPdf}) will be attached.</span><button className="btn sm" onClick={goResume}>Tailor resume</button></div>
         : <div className="banner warn"><span>No resume PDF to attach: tailor one for this job, or add your PDF on the Resume page.</span><button className="btn sm" onClick={goResume}>Tailor resume</button></div>)}
-      <p className="muted" style={{ marginBottom: 12 }}>The app opens the application in a Chrome window, types in your profile, attaches the tailored PDF and drafts answers to written questions. It never presses Submit, and CAPTCHAs are yours to do.{job.source === 'workday' && ' This one is on Workday: the app presses Apply, signs in or fills the account page with the login saved in Settings, then fills each page as you move through it.'}</p>
+      <p className="muted small">Opens the application in Chrome and fills it in. It never presses Submit.</p>
+      <More summary="How it works"><p className="muted small">The app types in your profile, attaches the tailored PDF and drafts answers to written questions. CAPTCHAs are yours to do.{job.source === 'workday' && ' This one is on Workday: the app presses Apply, signs in or fills the account page with the login saved in Settings, then fills each page as you move through it.'}</p></More>
+      <div style={{ height: 12 }} />
       <div className="rowx">
         <button className="btn primary" onClick={() => run(false)} disabled={busy}>{busy && <span className="spin" />}{busy ? 'Filling the form…' : 'Pre-fill application'}</button>
         {res && <button className="btn" onClick={() => run(true)} disabled={busy}>Fill this page again</button>}
