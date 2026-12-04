@@ -32,7 +32,7 @@ export function SetupCard({ state, aiInfo, reload, notify }: { state: AppState; 
   const [busy, setBusy] = useState(false)
   const save = async (): Promise<void> => {
     setBusy(true)
-    try { await window.api.saveProfile({ ...state.profile, field, major: major.trim(), homeRegion: region, searchKeywords: words }); await reload(); notify('Saved. You can now press Get jobs.') }
+    try { await window.api.saveProfile({ ...state.profile, field, major: major.trim(), homeRegion: region, searchKeywords: field === 'other' ? words : (state.profile.searchKeywords || '') }); await reload(); notify('Saved. You can now press Get jobs.') }
     catch (e) { notify(errText(e), true) } finally { setBusy(false) }
   }
   return (

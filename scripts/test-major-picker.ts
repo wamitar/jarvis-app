@@ -124,23 +124,56 @@ check('AI Mechanical Engineering Technology dropped', g('Major', 'dropdown', ['M
 check('AI exact option kept', g('Major', 'dropdown', ['Finance', 'Accounting'], 'Finance', 'Finance') === 'Finance')
 check('AI answer for an empty major dropped', g('Major', 'dropdown', ['Finance'], 'Finance', '') === undefined)
 check('AI Business Economics for Economics dropped', g('Major', 'combobox', ['Business Economics', 'Economics'], 'Business Economics', 'Economics') === undefined)
-check('free-text major must equal the profile', g('Field of study', 'textarea', [], 'Aerospace', 'Finance') === 'Finance')
-check('free-text with no major dropped', g('Field of study', 'textarea', [], 'Aerospace', '') === undefined)
+check('free-text major must equal the profile', g('Field of study', 'text', [], 'Aerospace', 'Finance') === 'Finance')
+check('free-text with no major dropped', g('Field of study', 'text', [], 'Aerospace', '') === undefined)
 check('checkbox list keeps only acceptable values', JSON.stringify(g('Major', 'checkboxes', ['Finance', 'Accounting', 'Economics'], ['Finance', 'Accounting'], 'Finance')) === '["Finance"]')
 check('checkbox list with none acceptable dropped', g('Major', 'checkboxes', ['Accounting'], ['Accounting'], 'Finance') === undefined)
 check('boolean answer for a study field dropped', g('Major', 'checkboxes', [], true, 'Finance') === undefined)
 check('non-study field untouched', g('Do you need sponsorship?', 'dropdown', ['Yes', 'No'], 'No', 'Finance') === 'No')
 for (const [label, section, want] of [
-  ['Major', '', true], ['Majors', '', true], ['Major / Minor', '', true], ['Field of study (other)', '', true], ['Fields of study', '', true], ['Areas of study', '', true], ['Concentration', '', true],
-  ['Course of study', '', true], ['Academic program', '', true], ['Degree program', '', true], ['Specialisation', '', true], ['Specialization', '', true], ['Program', 'Education', true], ['Program name', 'Education 1', true],
+  ['Major', '', true], ['Majors', '', true], ['Major / Minor', '', true], ['Field of study (other)', '', true], ['Fields of study', '', true], ['Areas of study', '', true], ['Concentration', 'Education', true],
+  ['Course of study', '', true], ['Academic program', '', true], ['Degree program', '', true], ['Specialisation', 'Education', true], ['Specialization', 'Education', true], ['Specialization', 'Skills', false], ['Concentration', '', false], ['Program', 'Education', true], ['Program name', 'Education 1', true],
   ['Field', 'School', true], ['Subject', 'Education', true],
   ['Program', '', false], ['Referral program', '', false], ['How did you hear about this program?', '', false], ['Subject', 'Contact', false], ['Field', 'Work Experience 1', false],
   ['If other, please specify your major', '', false], ['Minor', 'Education', false], ['Major accomplishment', '', false], ['Describe a major project', '', false], ['Do you have a majority stake?', '', false]
 ] as [string, string, boolean][]) check(`isStudy(${label} | ${section}) = ${want}`, _test.isStudy(F(label, 'text', [], { section })) === want)
-check('isStudy covers textarea', _test.isStudy(F('Major', 'textarea')) && _test.isStudy(F('Major', 'checkboxes')) && !_test.isStudy(F('Major', 'file')))
+check('isStudy: lists yes, textarea and file never', !_test.isStudy(F('Major', 'textarea')) && _test.isStudy(F('Major', 'checkboxes')) && !_test.isStudy(F('Major', 'file')))
 const rule = (label: string): string => _test.ruleAnswer(F(label, 'text'), { major: 'MAJ', school: 'SCH' } as never, {} as never)
 check('rule: major', rule('Major') === 'MAJ' && rule('Field of study') === 'MAJ' && rule('College major') === 'MAJ')
 check('rule: majority / major accomplishment are not the major', rule('Majority shareholder?') !== 'MAJ' && rule('Major accomplishment') !== 'MAJ')
 check('rule: school', rule('University') === 'SCH')
+// Fix round 2: ordinary questions that only mention a program or a major are NOT the field of study (reviewer r2/r3), real ones still are.
+const yn = ['Yes', 'No']
+for (const [label, kind, opts, section, want] of [
+  ['Are you currently enrolled in a degree program?', 'radio', yn, '', false], ['Are you currently enrolled in an academic program?', 'dropdown', yn, '', false],
+  ['Which study program are you in?', 'radio', ['Co-op', 'Regular'], '', false], ['Are you in a co-op program or study program?', 'radio', yn, '', false],
+  ['Which program are you applying to?', 'dropdown', ['Summer Internship', 'Co-op'], '', false], ['Are you available for a 4 month program starting May', 'radio', yn, 'Education', false],
+  ['Have you ever been subject to disciplinary action?', 'radio', yn, '', false], ['Describe any disciplinary action', 'textarea', [], '', false],
+  ['Why did you choose your major?', 'textarea', [], '', false], ['What did you enjoy most about your major?', 'textarea', [], '', false], ['Describe a major project', 'textarea', [], '', false],
+  ['Why did you choose your major?', 'text', [], '', false], ['Do you have a concentration of skills in Python?', 'text', [], '', false], ['Specialization', 'text', [], 'Skills', false],
+  ['Referral program', 'text', [], '', false], ['How did you hear about this program', 'text', [], '', false], ['Subject line', 'text', [], '', false], ['Field', 'text', [], '', false], ['Major accomplishments', 'textarea', [], '', false],
+  ['Program start date', 'text', [], '', false], ['Field', 'text', [], 'Work Experience', false], ['Minor', 'text', [], '', false], ['Other', 'text', [], '', false],
+  ['Program', 'text', [], 'Education', true], ['Subject', 'text', [], 'Education', true], ['Area of study', 'checkboxes', ['Mechanical Engineering', 'Finance'], '', true], ['Major / Minor', 'text', [], '', true],
+  ['Field of study (other)', 'text', [], '', true], ['Field of study', 'dropdown', ['Business', 'Engineering', 'Computer Science', 'Other'], '', true], ['Major', 'combobox', [], '', true],
+  ['What is your field of study?', 'dropdown', ['Electrical Engineering', 'Computer Engineering', 'Mathematics'], '', true],
+  ['Degree program', 'dropdown', ['Accounting', 'Finance', 'Marketing'], '', true], ['Field of study', 'dropdown', ['Select one', 'A1', 'B2', 'C3', 'D4', 'E5', 'F6', 'G7', 'H8', 'I9'], '', true],
+  ['Field of study', 'radio', yn, '', false]
+] as [string, string, string[], string, boolean][]) check(`r2 isStudy(${label} | ${kind} | ${section}) = ${want}`, _test.isStudy(F(label, kind, opts, { section })) === want)
+// A non-study answer passes through untouched (it is not guarded).
+check('enrolled-in-degree answer untouched', g('Are you currently enrolled in a degree program?', 'radio', yn, 'Yes', 'Mechanical Engineering') === 'Yes')
+check('co-op program answer untouched', g('Which study program are you in?', 'radio', ['Co-op', 'Regular'], 'Co-op', 'Finance') === 'Co-op')
+check('why-major textarea untouched', g('Why did you choose your major?', 'textarea', [], 'Because I like it', 'Finance') === 'Because I like it')
+// Fix round 3 (r5): an unambiguous "Field of study" / "Major" is a study field whatever its options look like; the guard then leaves a non-match empty.
+for (const o of [['Mechanical', 'Electrical', 'Civil', 'Chemical', 'Other'], ['ME', 'EE', 'CS', 'Other'], ['Other'], ['Aerospace', 'Biomedical', 'Industrial', 'Other'], ['Mechanical', 'Civil', 'Other'], ['Finance', 'Accounting', 'Other']])
+  for (const l of ['Field of study', 'Major', 'Discipline', 'Area of study', 'Major / Minor']) check(`r5 isStudy(${l} | ${o.join(',')})`, _test.isStudy(F(l, 'dropdown', o)))
+for (const o of [['Aerospace', 'Biomedical', 'Industrial', 'Other'], ['Software', 'Mechatronics', 'Computer']]) check('r5 ambiguous term with bare discipline options', _test.isStudy(F('Degree program', 'dropdown', o)))
+check('r5 ambiguous term with ME/EE stays an ordinary question', !_test.isStudy(F('Degree program', 'dropdown', ['ME', 'EE', 'CS', 'Other'])))
+check('r5 Yes/No Major question is not a study field', !_test.isStudy(F('Have you declared a major?', 'radio', ['Yes', 'No'])))
+check('r5 ME/EE/CS list with a Mechanical major: nothing is picked', _test.pickStudy('Mechanical Engineering', ['ME', 'EE', 'CS', 'Other']).index < 0)
+check('r5 ME/EE/CS: AI answer "ME" dropped', g('Field of study', 'dropdown', ['ME', 'EE', 'CS', 'Other'], 'ME', 'Mechanical Engineering') === undefined)
+check('r5 ["Other"]: AI answer "Other" dropped', g('Major', 'dropdown', ['Other'], 'Other', 'Finance') === undefined)
+check('r5 Aerospace/Biomedical list: Mechanical major drops "Aerospace"', g('Major', 'dropdown', ['Aerospace', 'Biomedical', 'Industrial', 'Other'], 'Aerospace', 'Mechanical Engineering') === undefined)
+check('r5 Mechanical/Civil/Other: Mechanical major keeps the owner pick', g('Major', 'dropdown', ['Mechanical', 'Civil', 'Other'], 'Mechanical', 'Mechanical Engineering') === 'Mechanical')
+check('r5 Mechanical/Civil/Other: Civil Engineering major gets nothing', g('Major', 'dropdown', ['Mechanical', 'Civil', 'Other'], 'Civil', 'Civil Engineering') === undefined)
 console.log('allowed broader categories:'); for (const m of ['Mechanical Engineering', 'Finance', 'Accounting', 'Commerce', 'Business Administration', 'Economics', 'Computer Science', 'Data Science', 'Statistics', 'Electrical Engineering Technology', '']) console.log(`  ${m || '(empty)'}: ${_test.studyBroader(m).join(' / ') || '(none)'}`)
 console.log(bad ? `${bad} FAILED of ${rows.length}` : `all ${rows.length} passed`); process.exit(bad ? 1 : 0)

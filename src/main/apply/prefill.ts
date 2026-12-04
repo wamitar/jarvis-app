@@ -775,7 +775,7 @@ const RULES: Rule[] = [
   [/relocat/i, p => p.willingToRelocate],
   [/gpa|grade point|cumulative average/i, p => p.gpa],
   [/graduat|completion date/i, p => p.graduation],
-  [/\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))|discipline|fields? of study|areas? of study|program of study|speciali[sz]ation|concentration/i, p => p.major],
+  [/\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))|discipline|fields? of study|areas? of study|program of study/i, p => p.major],
   [/school|university|college|institution/i, p => p.school],
   [/\bdegree\b/i, p => p.degree],
   [/start date|availab|when can you (start|begin)|earliest/i, p => p.availability],
@@ -945,14 +945,33 @@ function studyRule(major: string): string {
   const wide = studyBroader(major)
   return `Field of study, major or discipline: the candidate's field of study is "${major}". With options, choose the option that names "${major}" exactly (as a whole, not a neighbour that merely shares a word: e.g. never Computer Engineering for Computer Science, never Financial Engineering for Finance, never a "... Technology" program), ${wide.length ? `or, only if no option names it, one of these broader categories: ${wide.map(w => `"${w}"`).join(', ')}` : 'and if no option names it there is no allowed broader category'}; never a different discipline, never "Other" unless listed here. If none fits, answer with an empty value (do not guess). Without options, write "${major}".`
 }
+/** Options that look like fields of study ("Mechanical Engineering", "Business"), not Yes/No or Co-op/Regular. */
+const DISCIPLINE_WORD = /mechanical|electrical|\\bcivil\\b|chemical|aerospace|biomedical|industrial|software|mechatronic|kinesiology|psycholog|mathematics|statistics|economics|accounting|commerce|physics|chemistry|biology|engineering|science|business|financ|account|commerce|econom|mathematic|statistic|physics|chemi|biolog|psycholog|nurs|\barts?\b|histor|education|\blaw\b|management|marketing|computer|information|technolog|studies|health|kinesiolog|architect|philosoph|sociolog|politic|english|design|analytics|software|mechatronic|actuarial|humanities/i
+const disciplineOptions = (options: string[]): boolean => {
+  const o = options.map(t => t.trim()).filter(t => t && !PLACEHOLDER.test(t))
+  if (!o.length) return true   // list not read yet: decided by the label alone
+  if (o.every(t => /^(yes|no|true|false|n\/?a|not applicable|prefer not.*|i don'?t know)$/i.test(t))) return false
+  return o.length > 8 || o.some(t => DISCIPLINE_WORD.test(t))
+}
+/**
+ * Is this field the field of study? Its label (or short question) must name it; a free-text box only when that text is
+ * short and not a question; a textarea never; and a list only when its options look like disciplines. So "Are you
+ * enrolled in a degree program?" (Yes/No) and "Which study program are you in?" (Co-op/Regular) are ordinary questions.
+ */
 const isStudy = (f: Field): boolean => {
-  if (!['combobox', 'dropdown', 'select', 'radio', 'text', 'textarea', 'checkboxes'].includes(f.kind)) return false
+  if (!['combobox', 'dropdown', 'select', 'radio', 'text', 'checkboxes'].includes(f.kind)) return false
   const label = f.label.trim()
   // "If other, please specify", "Minor" are not the major; "Major / Minor" and "Field of study (other)" are.
   if (/if (other|not)|specify|please (describe|explain)|^\W*other\b/i.test(label) || (/\bminors?\b/i.test(label) && !/\bmajors?\b/i.test(label))) return false
-  if (STUDY.test(`${label} ${f.question}`)) return true
-  // A bare "Field", "Program", "Subject" only counts under an education heading ("referral program" never does).
-  return STUDY_BARE.test(label) && /educat|school|universit|college|academ|degree|studies/i.test(`${f.section} ${f.question}`)
+  const edu = /educat|school|universit|college|academ|degree|studies/i.test(`${f.section} ${f.question}`)
+  const ok = (t: string): boolean => f.kind !== 'text' || (t.trim().split(/\s+/).length <= 6 && !/\?/.test(t))
+  const strong = [f.label, f.question].some(t => !!t && ok(t) && STUDY_STRONG.test(t))
+  const ambiguous = [f.label, f.question].some(t => !!t && ok(t) && (STUDY_AMBIG.test(t) || (edu && (STUDY_BARE.test(t.trim()) || STUDY_EDU.test(t)))))
+  if (!strong && !ambiguous) return false
+  if (f.kind === 'text') return true
+  // An unambiguous "Field of study" / "Major" is one whatever its options (ME, EE, Aerospace ...), unless they are all Yes/No.
+  if (strong) return !(f.options.length && f.options.filter(t => t.trim() && !PLACEHOLDER.test(t.trim())).every(t => /^(yes|no|true|false|n\/?a|not applicable|prefer not.*|i don'?t know)$/i.test(t.trim())))
+  return disciplineOptions(f.options)
 }
 
 /** Empties a picker that holds a wrong field of study (Workday: Backspace removes the chosen item; elsewhere the search box is cleared). */
@@ -1006,7 +1025,12 @@ async function fillStudy(p: Page, x: Located, major: string, workday: boolean, r
   await applyAnswer(x, f.options[i], workday, res)
 }
 
-const STUDY = /fields? of study|areas? of study|programs? of study|\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))|discipline|speciali[sz]ation|concentration|course of study|study (area|program(me)?)|academic program(me)?|degree program(me)?/i
+/** Terms that can only mean the field of study. */
+const STUDY_STRONG = /fields? of study|areas? of study|programs? of study|course of study|discipline|\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))/i
+/** Terms that also appear in ordinary questions ("enrolled in a degree program?"): a list must look like disciplines. */
+const STUDY_AMBIG = /study (area|program(me)?)|academic program(me)?|degree program(me)?/i
+const STUDY = new RegExp(`${STUDY_STRONG.source}|${STUDY_AMBIG.source}`, 'i')
+const STUDY_EDU = /concentration|speciali[sz]ation/i
 const STUDY_BARE = /^\W*(field|program(me)?( name)?|subject|course|study|area|specialty)\W*$/i
 /** A required tick box that only records agreement (terms, privacy, "I certify", "I have read"): always ticked. */
 const CONSENT = /\b(i (have read|agree|accept|consent)|consent|agree|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice|statement)|(information|answers|statements?) (provided |given |above )?(is|are) (true|accurate|correct|complete))/i
