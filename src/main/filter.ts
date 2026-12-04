@@ -163,9 +163,11 @@ export function regionOf(location: string): Region | 'unknown' {
   if (parts.length < 2) return regionOne(location || '')
   return parts.map(regionOne).sort((a, b) => REGION_RANK.indexOf(a) - REGION_RANK.indexOf(b))[0]
 }
+const ONTARIO_EXPLICIT = /\bontario\b|\bcanada\b|,\s*ON\b|\bON,\s*(CA|CAN)\b/i
 function regionOne(loc: string): Region | 'unknown' {
   if (US_STATE_AFTER_CITY.test(loc) && !/canada|united kingdom|\bUK\b/i.test(loc)) return 'usa'
-  if (ONTARIO.test(loc)) return 'ontario'
+  // An Ontario city name ("Peterborough", "Hamilton") with an explicit other country is not Ontario, unless Ontario or Canada is named too.
+  if (ONTARIO.test(loc) && (ONTARIO_EXPLICIT.test(loc) || !(UK.test(loc) || ELSEWHERE.test(loc) || ISO3_ELSEWHERE.test(loc)))) return 'ontario'
   if (CANADA.test(loc)) return 'canada'
   if (UK.test(loc) && !USA.test(loc.replace(UK, ''))) return 'uk'
   if ((ELSEWHERE.test(loc) || ISO3_ELSEWHERE.test(loc)) && !USA.test(loc)) return 'other'

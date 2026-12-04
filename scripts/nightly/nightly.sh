@@ -284,15 +284,25 @@ def add(jid, company, title, state, page, reason, steps, outcome):
     seen.add(jid)
     a = auto.get(jid) or {}
     shot = a.get('shot') or ''
-    if shot and os.path.isfile(shot):
-        dst = os.path.join(shots, re.sub(r'[^A-Za-z0-9_.-]', '_', str(jid))[:80] + os.path.splitext(shot)[1])
-        try: shutil.copy2(shot, dst); shot = dst
-        except Exception: shot = ''
+    html = ''
+    if shot:
+        base = re.sub(r'[^A-Za-z0-9_.-]', '_', str(jid))[:80]
+        src_html = os.path.splitext(shot)[0] + '.html'  # page HTML (all frames) saved next to the screenshot
+        if os.path.isfile(shot):
+            dst = os.path.join(shots, base + os.path.splitext(shot)[1])
+            try: shutil.copy2(shot, dst); shot = dst
+            except Exception: shot = ''
+        else: shot = ''
+        # The HTML counts even when the screenshot is missing or failed to copy (the stored shot path still gives the stem).
+        if os.path.isfile(src_html):
+            dst_html = os.path.join(shots, base + '.html')
+            try: shutil.copy2(src_html, dst_html); html = dst_html
+            except Exception: html = ''
     else: shot = ''
     r = c.execute("SELECT company,title,apply_url,url,status,notes FROM jobs WHERE id=?", (jid,)).fetchone()
     items.append({'jobId': jid, 'company': company or (r[0] if r else ''), 'title': title or (r[1] if r else ''),
         'state': state, 'page': page or a.get('page'), 'reason': reason or a.get('reason') or '', 'steps': steps or [],
-        'screenshot': shot, 'applyLink': (r[2] or r[3]) if r else '', 'jobStatus': r[4] if r else None, '_notes': (r[5] or '') if r else '',
+        'screenshot': shot, 'html': html, 'applyLink': (r[2] or r[3]) if r else '', 'jobStatus': r[4] if r else None, '_notes': (r[5] or '') if r else '',
         '_outcome': outcome or a.get('outcome') or 'flagged'})
 lr_start = pt(last.get('startedAt'))
 if lr_start and lr_start >= started and (ended is None or lr_start <= ended):
@@ -347,16 +357,16 @@ printf '%s' "$PROMPT" > "$OUT/prompt.txt"
 # Rule paths: "/" + absolute $OUT gives the "//abs/path" form. Spaces become "?" (single-character wildcard) so
 # no argument ever contains a space that a list parser could split on.
 OP="/${OUT// /?}"
+# Only Edit(...) rules are matched for file changes (they cover Write too); Write(...) rules are ignored with a warning.
 ALLOWED=(Agent "Read(./**)" "Read($OP/**)" "Glob(./**)" "Glob($OP/**)" "Grep(./**)" "Grep($OP/**)"
   "Edit(src/**)" "Edit(scripts/test-*.ts)" "Edit(scripts/try-autoapply.ts)" "Edit(scripts/fixtures/**)" "Edit($OP/**)"
-  "Write(src/**)" "Write(scripts/test-*.ts)" "Write(scripts/try-autoapply.ts)" "Write(scripts/fixtures/**)" "Write($OP/**)"
   "Bash(git status)" "Bash(git status *)" "Bash(git diff)" "Bash(git diff *)" "Bash(git log *)" "Bash(git show *)" "Bash(git add *)" "Bash(git commit -m *)" "Bash(git commit -F *)"
   "Bash(npm test)" "Bash(npx tsc --noEmit -p tsconfig.json)"
   "Bash(node --no-warnings --import ./scripts/resolve-ts.mjs scripts/test-*.ts)" "Bash(node --no-warnings --import ./scripts/resolve-ts.mjs scripts/try-autoapply.ts)")
 DENIED=("Bash(git push*)" "Bash(git reset*)" "Bash(git checkout*)" "Bash(git rebase*)" "Bash(git stash*)" "Bash(git merge*)"
   "Bash(npm run*)" "Bash(npx electron*)" "Bash(kill*)" "Bash(pkill*)" "Bash(killall*)" "Bash(open *)" "Bash(rm *)" "Bash(launchctl*)" WebFetch WebSearch
   "Bash(git commit*--amend*)" "Bash(git commit*--no-verify*)" "Bash(git -c*)" "Bash(git config*)"
-  "Edit(.git/**)" "Write(.git/**)" "Edit(scripts/nightly/**)" "Write(scripts/nightly/**)" "Edit(package*.json)" "Write(package*.json)" "Edit(tsconfig*)"
+  "Edit(.git/**)" "Edit(scripts/nightly/**)" "Edit(package*.json)" "Edit(tsconfig*)"
   "Read(//Users/*/.ssh/**)" # NOTE: a blanket Read(//Users/*/Library/**) deny would also block the night worktree and evidence (they live under
   # Library/Application Support), so the sensitive subtrees are denied one by one.
   "Read(//Users/*/Library/Keychains/**)" "Read(//Users/*/Library/Mail/**)" "Read(//Users/*/Library/Messages/**)" "Read(//Users/*/Library/Safari/**)" "Read(//Users/*/Library/Cookies/**)" "Read(//Users/*/Library/Containers/**)" "Read(//Users/*/Library/Group?Containers/**)" "Read(//Users/*/Library/Application?Support/Google/**)" "Read(//Users/*/Library/Application?Support/Claude/**)" "Read(//Users/*/Library/Application?Support/AddressBook/**)" "Read(//Users/*/Library/Application?Support/com.apple.TCC/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/*.db*)" "Read(//Users/*/Library/Application?Support/internship-hunter/apply-browser/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/autoapply/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/documents/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/resume-pdf/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/Local?Storage/**)" "Read(//Users/*/Library/Application?Support/internship-hunter/Session?Storage/**)" "Read(//Users/*/.claude/**)" "Bash(git * --output*)" "Bash(git diff*--no-index*)")

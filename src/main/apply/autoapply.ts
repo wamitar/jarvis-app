@@ -1,8 +1,8 @@
 // Auto-apply: for each job the user approved in the confirmation dialog, fill the application and press Submit.
 // A job that takes too long, or shows anything unexpected (robot check, email verification, a required field the
 // app cannot fill, an error, a page that will not move on), is skipped and flagged for the user, with a screenshot.
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { Frame, Locator, Page } from 'playwright-core'
 import type { AutoApplyResult, Job, PrefillResult, Profile, Resume, Tailored, LiveJob } from '../../shared/types'
 import { begin, checkStop, isStopping, StoppedError } from '../activity'
@@ -201,12 +201,44 @@ async function enterSecurityCode(p: Page, boxes: Locator, since: number, deadlin
 }
 
 /** Presses the last visible button whose text matches, on the page or (when the page has none) inside an embedded form. */
-async function pressByText(p: Page, re: RegExp, links = false): Promise<boolean> {
-  if (await pressByTextIn(p.mainFrame(), re, links)) return true
-  for (const f of p.frames()) if (f !== p.mainFrame() && /greenhouse|lever|ashby|job_app|embed|icims|in_iframe/i.test(f.url()) && (await pressByTextIn(f, re, links))) return true
+async function pressByText(p: Page, re: RegExp, links = false, iconLabel = false): Promise<boolean> {
+  if (await pressByTextIn(p.mainFrame(), re, links, iconLabel)) return true
+  for (const f of p.frames()) if (f !== p.mainFrame() && /greenhouse|lever|ashby|job_app|embed|icims|in_iframe/i.test(f.url()) && (await pressByTextIn(f, re, links, iconLabel))) return true
   return false
 }
-async function pressByTextIn(p: Frame, re: RegExp, links = false): Promise<boolean> {
+/**
+ * A Next button drawn as an icon (Oracle's `<button aria-label="Next" title="Next"><span class="...next-button"></span></button>`)
+ * has no text. Presses the last visible, enabled, text-less button whose aria-label or title matches `re` (an anchored
+ * wording such as NEXT_TEXT, so "Back to Job Details", "Previous" and the like never match), never a carousel arrow.
+ */
+async function pressIconButton(p: Frame, re: RegExp): Promise<boolean> {
+  // Never when the page has a Submit button of its own: a single-page form ends there, and a slider or date-picker arrow
+  // labelled "Next" must not be pressed in its place.
+  for (const f of p.page().frames()) {
+    if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) return false
+    const vals = f.locator('input[type="submit"], input[type="button"]').locator('visible=true')
+    for (let i = 0, n = Math.min(await vals.count().catch(() => 0), 20); i < n; i++) if (SUBMIT_TEXT.test(await vals.nth(i).inputValue().catch(() => ''))) return false
+  }
+  const cands = p.locator('button:not([data-bs-slide]):not([type="reset"]):not([disabled])').locator('visible=true')
+  const n = Math.min(await cands.count().catch(() => 0), 60)
+  for (let i = n - 1; i >= 0; i--) {
+    const b = cands.nth(i)
+    const info = await b.evaluate((e: HTMLElement) => {
+      // The button and everything around it: a calendar, picker, slider, carousel or pager is never the form's Next.
+      // (Oracle's own footer is "apply-flow-pagination": that name is not a pager.)
+      let names = ''
+      for (let a: Element | null = e; a && a !== document.body; a = a.parentElement) names += ` ${a.getAttribute('class') || ''} ${a.id || ''} ${a.getAttribute('aria-roledescription') || ''}`
+      names = names.replace(/apply-flow-pagination/gi, '')
+      const widget = /calendar|date-?picker|picker|slider|carousel|pagination|(^|[\s_-])(owl|splide|glide|flickity|swiper|slick)/i.test(names)
+      return { text: (e.innerText || '').trim(), label: e.getAttribute('aria-label') || '', title: e.getAttribute('title') || '', off: e.getAttribute('aria-disabled') === 'true', widget }
+    }).catch(() => null)
+    if (!info || info.widget || info.text || info.off || !(re.test(info.label) || re.test(info.title))) continue
+    await b.scrollIntoViewIfNeeded().catch(() => {})
+    return b.click({ timeout: 5000 }).then(() => true, () => false)
+  }
+  return false
+}
+async function pressByTextIn(p: Frame, re: RegExp, links = false, iconLabel = false): Promise<boolean> {
   // links: job pages often draw "Apply now" as a styled link (Amazon, SmartRecruiters, Apple).
   // (Not a slide show's arrows: Waymo's page has a hidden-text "Next" carousel button above the form.)
   const btn = p.locator(`button:not([data-bs-slide]):not([class*="carousel" i]), input[type="submit"], input[type="button"], a[role="button"]:not([data-bs-slide]), [role="button"]:not([data-bs-slide])${links ? ', a[href]' : ''}`).locator('visible=true').filter({ hasText: re })
@@ -216,7 +248,7 @@ async function pressByTextIn(p: Frame, re: RegExp, links = false): Promise<boole
     const n = await input.count().catch(() => 0)
     for (let i = n - 1; i >= 0; i--) if (re.test(await input.nth(i).inputValue().catch(() => ''))) { target = input.nth(i); break }
   }
-  if (!(await target.isVisible().catch(() => false))) return false
+  if (!(await target.isVisible().catch(() => false))) return iconLabel && !links ? pressIconButton(p, re) : false
   if (await target.isDisabled().catch(() => false)) return false
   if (!links) {
     await target.scrollIntoViewIfNeeded().catch(() => {})
@@ -323,6 +355,31 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
   throw new Flag(err ? `site did not accept the application: "${err}"` : 'no confirmation after pressing Submit')
 }
 
+const FAILURE_HTML_MAX = 8 * 1024 * 1024
+/**
+ * Writes every frame's HTML to `file` (the failure screenshot's name with .html), cut at 8 MB, for the nightly review.
+ * Never throws; true when the file was written.
+ */
+async function saveFailureHtml(page: Page, file: string): Promise<boolean> {
+  try {
+    const parts: string[] = []
+    let size = 0
+    const until = Date.now() + 15_000   // one budget for all frames, so a hung frame cannot hold up the next job
+    for (const f of page.frames()) {
+      const left = until - Date.now()
+      if (size >= FAILURE_HTML_MAX || left <= 0) break
+      const h = await Promise.race([f.content().catch(() => ''), new Promise<string>(r => setTimeout(() => r(''), left))])
+      parts.push(`<!-- frame: ${f.url().slice(0, 300)} -->\n${h}`)
+      size += h.length
+    }
+    let html = parts.join('\n<!-- frame -->\n')
+    if (html.length > FAILURE_HTML_MAX) html = html.slice(0, FAILURE_HTML_MAX) + '\n<!-- truncated at 8 MB -->'
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, html)
+    return true
+  } catch { return false /* evidence only: never let it break the run */ }
+}
+
 /** Drives one job's application to a confirmed submission. Resolves on success, throws Flag otherwise. */
 async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: number, setPage: (s: string) => void, say: (s: string) => void = () => {}, keep: (r: PrefillResult) => void = () => {}): Promise<void> {
   const [job] = args
@@ -411,7 +468,10 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       // Some progress bars have no step names (Hitachi), so Workday's sign-in panel is checked for as well.
       const signInShown = (await p.locator(`${A.wd('signInContent')}, ${A.wd('SignInWithEmailButton')}, ${A.wd('CreateAccountWithEmailButton')}`).count().catch(() => 0)) > 0
       if (/\/apply(\/|$)/.test(p.url()) && !/sign in|create account/i.test(step) && !signInShown && !(await A.pwVisible(p))) {
-        const ready = await p.locator(`${A.wd('pageFooterNextButton')}, ${A.wd('bottom-navigation-next-button')}`).first().waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)
+        // The "Start Your Application" page (/apply, buttons Autofill with Resume / Apply Manually) has no Next button and is
+        // handled by workdayStep, as is a Create Account / Sign In page that is still drawing: wait for any of those, not
+        // only for a Next button (waiting 20 s for one that never comes used up the stuck counter on TTM's start page).
+        const ready = await p.locator(`${A.wd('pageFooterNextButton')}, ${A.wd('bottom-navigation-next-button')}, ${A.wd('applyManually')}, ${A.wd('autofillWithResume')}, ${A.wd('signInContent')}, ${A.wd('SignInWithEmailButton')}, ${A.wd('CreateAccountWithEmailButton')}, input[type="password"]`).locator('visible=true').first().waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)
         if (!ready) continue
         await p.waitForTimeout(800)
         if ((await A.signature(p)) !== sig) continue
@@ -535,7 +595,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       flagProblems(r)
     }
     // Multi-page forms move on with Next; single-page forms end with Submit.
-    if (await pressByText(p, NEXT_TEXT).catch(() => false)) { await p.waitForTimeout(3000); continue }
+    if (await pressByText(p, NEXT_TEXT, false, true).catch(() => false)) { await p.waitForTimeout(3000); continue }
     await submitFinal(p, false, deadline, job)
     return
   }
@@ -586,6 +646,7 @@ export async function runAutoApply(jobIds: string[], deps: AutoApplyDeps): Promi
       let page: Page | null = null
       const before = new Set(A.openPages())
       let where = 'Starting'
+      let whereSince = Date.now()   // when `where` last changed: a time-limit flag says which step ate the time
       // Per job: a drive() that timed out can still be running, and must not add to the next job's notes.
       const guesses: NonNullable<AutoApplyResult['notes']> = []
       let closed = false
@@ -607,7 +668,7 @@ export async function runAutoApply(jobIds: string[], deps: AutoApplyDeps): Promi
         const deadline = Date.now() + LIMIT_MS
         A.setFillDeadline(deadline)
         await Promise.race([
-          drive(page, args, deps.hooks(jobId), deadline, s => { where = s; deps.onLive?.(jobId, { page: s }) }, step => deps.onLive?.(jobId, { step }), keep),
+          drive(page, args, deps.hooks(jobId), deadline, s => { if (s !== where) whereSince = Date.now(); where = s; deps.onLive?.(jobId, { page: s }) }, step => deps.onLive?.(jobId, { step }), keep),
           new Promise((_, reject) => setTimeout(() => reject(new Flag(`took longer than ${limitText()}`)), LIMIT_MS)),
           skipP
         ])
@@ -620,9 +681,24 @@ export async function runAutoApply(jobIds: string[], deps: AutoApplyDeps): Promi
         flagged++
         let shot = ''
         const visible = page && !page.isClosed() ? A.openPages().filter(x => x === page || x.url() !== 'about:blank').pop() || page : null
-        if (visible) { shot = join(deps.shotDir, `${jobId.replace(/[^a-z0-9]+/gi, '_')}.png`); await visible.screenshot({ path: shot, fullPage: DRY }).catch(() => { shot = '' }); if (process.env.IH_AUTOAPPLY_DEBUG && shot) { const html: string[] = []; for (const f of visible.frames()) html.push(await f.content().catch(() => '')); try { writeFileSync(shot.replace(/\.png$/, '.html'), html.join('\n<!-- frame -->\n')) } catch { /* debug only */ } } }
+        if (visible) {
+          const stem = join(deps.shotDir, jobId.replace(/[^a-z0-9]+/gi, '_'))
+          // Last night's files for this job must never pass for tonight's: remove them before writing anything.
+          for (const ext of ['png', 'html']) try { rmSync(`${stem}.${ext}`, { force: true }) } catch { /* nothing to remove */ }
+          try { mkdirSync(deps.shotDir, { recursive: true }) } catch { /* the writes below report it */ }
+          shot = `${stem}.png`
+          let shotOk = true
+          await visible.screenshot({ path: shot, fullPage: DRY }).catch(() => { shotOk = false })
+          // Always keep the page's HTML next to the screenshot (<same name>.html): the nightly review reads it.
+          const htmlOk = await saveFailureHtml(visible, `${stem}.html`)
+          // No screenshot but the HTML is there: `shot` still names the stem (the .png simply does not exist; the app's
+          // "show screenshot" checks for it), so the nightly script can find <stem>.html. Neither: nothing to point at.
+          if (!shotOk && !htmlOk) shot = ''
+        }
         // Any page call made after the tab was closed (waitForTimeout and the rest) throws this raw Playwright error.
-        const reason = e instanceof Flag ? e.message : /Target page, context or browser has been closed/i.test((e as Error).message) ? 'the application tab closed' : `error: ${(e as Error).message.split('\n')[0].slice(0, 140)}`
+        let reason = e instanceof Flag ? e.message : /Target page, context or browser has been closed/i.test((e as Error).message) ? 'the application tab closed' : `error: ${(e as Error).message.split('\n')[0].slice(0, 140)}`
+        // A time-limit flag says where the time went (the step the app was on, and for how long).
+        if (/^took longer than [^(]*$/.test(reason)) reason += ` (last step: ${where}, ${Math.round((Date.now() - whereSince) / 1000)} s in it)`
         deps.onResult(result(/^dry run/.test(reason) ? 'dryrun' : 'flagged', reason, shot, e instanceof Flag ? e.questions : []))
       } finally {
         skipNow = null
