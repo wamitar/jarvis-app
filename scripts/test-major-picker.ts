@@ -62,6 +62,46 @@ rows.push(['Finance', ['Finance (BCom)'], 'Finance (BCom)'], ['Finance', ['Comme
   ['Electrical Engineering', ['Engineering, Electrical'], 'Engineering, Electrical'], ['Computer Science', ['Computer Science (BSc)'], 'Computer Science (BSc)'], ['Computer Science', ['Computer Science, B.S.'], 'Computer Science, B.S.'],
   ['Electrical Engineering', ['Electrical and Computer Engineering'], 'Electrical and Computer Engineering'], ['Computer Science', ['Computing', 'Other'], 'Computing'], ['Finance', ['Other', 'Humanities'], E])
 
+// Fix round: every wrong pick the reviewer's attack scripts found. A bare "X" never stands for "X Engineering" (except the
+// owner's reviewed "Mechanical"), joined programs only from the allow-list, "Engineering Physics" is one phrase.
+const R = (m: string, opts: string[], want: string | null): void => { rows.push([m, opts, want]) }
+R('Environmental Engineering', ['Environmental'], E); R('Environmental Engineering', ['Environmental Science', 'Environmental'], E)
+R('Computer Engineering', ['Computer'], E); R('Computer Engineering', ['Computer', 'Computer Science'], E)
+R('Biomedical Engineering', ['Biomedical'], E); R('Engineering Physics', ['Physics'], E)
+R('Engineering Physics', ['Physics', 'Applied Physics', 'Engineering'], 'Engineering'); R('Engineering Physics', ['Engineering Physics', 'Physics'], 'Engineering Physics')
+R('Physics', ['Engineering Physics'], E); R('Engineering Physics', ['Biomedical Engineering and Physics'], E); R('Engineering Physics', ['Engineering Physics and Mathematics'], E)
+R('Systems Design Engineering', ['Systems'], E); R('Industrial Engineering', ['Industrial', 'Industrial Design'], E); R('Chemical Engineering', ['Chemical', 'Chemistry'], E)
+R('Software Engineering', ['Software', 'Software Development'], E); R('Mechatronics Engineering', ['Mechatronics'], E)
+R('Mechanical Engineering', ['Mechanical and Nuclear Engineering'], E)
+R('Mechanical Engineering', ['Mechanical Engineering and Business', 'Mechanical Engineering and Management'], E)
+R('Mechanical Engineering', ['Mechanical and Aerospace Engineering'], 'Mechanical and Aerospace Engineering'); R('Mechanical Engineering', ['Aerospace and Mechanical Engineering'], 'Aerospace and Mechanical Engineering')
+R('Mechanical Engineering', ['Engineering, Mechanical, Aerospace'], E)
+R('Electrical Engineering', ['Electrical and Mechanical Engineering'], E); R('Electrical Engineering', ['Electrical and Electronics Engineering'], E)
+R('Electrical Engineering', ['Electrical and Computer Engineering'], 'Electrical and Computer Engineering'); R('Computer Engineering', ['Electrical and Computer Engineering'], 'Electrical and Computer Engineering')
+R('Computer Engineering', ['Computer and Software Engineering'], E); R('Civil Engineering', ['Civil and Architectural Engineering', 'Civil and Environmental Engineering'], E)
+R('Chemical Engineering', ['Chemical and Biological Engineering'], E); R('Aerospace Engineering', ['Mechanical and Aerospace Engineering'], E); R('Environmental Engineering', ['Civil and Environmental Engineering'], E)
+// Program variants that do not change the discipline (accepted), next to the near-misses that do (still rejected).
+for (const o of ['Mechanical Engineering Co-op', 'Mechanical Engineering - Co-op', 'Mechanical Engineering (Co-op)', 'Mechanical Engineering Co-operative', 'Mechanical Engineering Coop', 'Mechanical Engineering Honours', 'Mechanical Engineering (Hons)', 'Mechanical Engineering Specialist', 'Mechanical Engineering Science', 'Applied Mechanical Engineering', 'Mechanical Design Engineering', 'Mechanical Systems Engineering', 'Mechanical Manufacturing Engineering', 'Mechanical Engineering Program'])
+  R('Mechanical Engineering', [o, 'Civil Engineering'], o)
+for (const o of ['Mechanical Engineering and Management', 'Mechanical Engineering and Business', 'Mechanical Engineering Technology', 'Electro-Mechanical Engineering', 'Mechanical Engineering Technology Co-op', 'Mechanical Power Engineering', 'Aerospace Mechanical Systems Engineering'])
+  R('Mechanical Engineering', [o, 'Civil Engineering'], E)
+R('Finance', ['Finance Co-op'], 'Finance Co-op'); R('Finance', ['Finance (Honours)'], 'Finance (Honours)'); R('Computer Science', ['Computer Science Honours'], 'Computer Science Honours')
+R('Electrical Engineering', ['Electrical Engineering Co-op'], 'Electrical Engineering Co-op'); R('Computer Engineering', ['Computer Systems Engineering'], E); R('Computer Engineering', ['Computer Engineering Science'], 'Computer Engineering Science')
+R('Mathematics', ['Applied Mathematics'], E); R('Computer Science', ['Applied Computer Science'], E); R('Economics', ['Applied Economics'], E)
+R('Mechanical Engineering', ['Engineering', 'Mechanical Engineering Co-op'], 'Mechanical Engineering Co-op')
+for (const o of ['Mechanical and Industrial Engineering', 'Mechanical & Industrial Engineering', 'Industrial and Mechanical Engineering', 'Mechanical and Mechatronics Engineering', 'Mechanical and Manufacturing Engineering', 'Engineering, Mechanical & Industrial', 'Mechanical Engineering Option']) R('Mechanical Engineering', [o, 'Civil Engineering'], o)
+R('Mechanical Engineering', ['Engineering', 'Mechanical and Industrial Engineering', 'Mechanical Engineering'], 'Mechanical Engineering')
+R('Industrial Engineering', ['Mechanical and Industrial Engineering'], E); R('Mechatronics Engineering', ['Mechanical and Mechatronics Engineering'], E); R('Electrical Engineering', ['Electrical and Industrial Engineering'], E)
+for (const o of ['Mechanical and Nuclear Engineering', 'Mechanical and Civil Engineering', 'Mechanical Engineering and Management', 'Mechanical Engineering and Business', 'Mechanical and Industrial Engineering Technology', 'Mechanical and Industrial Management'])
+  R('Mechanical Engineering', [o, 'Civil Engineering'], E)
+// Still right: the explicit "Engineering, X" / "X Engineering" forms and the owner's bare "Mechanical".
+for (const d of ['Computer', 'Environmental', 'Biomedical', 'Physics', 'Civil']) { R(`${d} Engineering`, [`Engineering, ${d}`], `Engineering, ${d}`); R(`${d} Engineering`, [`Engineering - ${d}`], `Engineering - ${d}`) }
+R('Mechanical Engineering', ['Mechanical Engineering Technician', 'Mechanical'], 'Mechanical')
+// Exact > allow-listed joint > broader category
+R('Mechanical Engineering', ['Engineering', 'Mechanical and Aerospace Engineering'], 'Mechanical and Aerospace Engineering')
+R('Mechanical Engineering', ['Engineering', 'Mechanical and Aerospace Engineering', 'Mechanical Engineering'], 'Mechanical Engineering')
+R('Electrical Engineering', ['Engineering', 'Electrical and Computer Engineering'], 'Electrical and Computer Engineering')
+
 let bad = 0
 for (const [m, opts, want] of rows) {
   const r = _test.pickStudy(m, opts); const got = r.index < 0 ? null : opts[r.index]
@@ -70,5 +110,37 @@ for (const [m, opts, want] of rows) {
 // An empty major must never throw or answer.
 if (_test.studyTerms('').length || _test.studyTerms('   ').length) { bad++; console.log('FAIL studyTerms of an empty major') }
 if (_test.studyChooser('')(WORKDAY_BIG) !== -1 || _test.studyChooser('   ', true)(GREENHOUSE) !== -1) { bad++; console.log('FAIL empty major picked something') }
+// Saved answers, AI answers and rule answers never reach a field of study unchecked (guardStudy), and study fields are detected widely.
+const F = (label: string, kind: string, options: string[] = [], extra: Record<string, unknown> = {}): never => ({ idx: 1, kind, inputType: '', label, question: '', section: '', name: '', required: true, value: '', options, maxLength: 0, multi: false, ...extra }) as never
+const prof = (major: string, answers: { q: string; a: string }[] = []): never => ({ major, answers }) as never
+const check = (name: string, ok: boolean): void => { if (!ok) { bad++; console.log('FAIL ' + name) } }
+const CE = ['Electrical Engineering', 'Computer Engineering', 'Mathematics']
+check('saved CS must not become Computer Engineering', _test.withSaved(F('Field of study', 'dropdown', CE), undefined, prof('Computer Science', [{ q: 'Field of study', a: 'Computer Science' }])) === undefined)
+check('saved major ignored even when it matches an option', _test.withSaved(F('Field of study', 'dropdown', ['Mathematics', 'Applied Mathematics']), undefined, prof('Mathematics', [{ q: 'Field of study', a: 'Applied Mathematics' }])) === undefined)
+check('saved answers still work for other questions', _test.withSaved(F('Are you willing to relocate?', 'dropdown', ['Yes', 'No']), undefined, prof('x', [{ q: 'Are you willing to relocate?', a: 'Yes' }])) === 'Yes')
+const g = (label: string, kind: string, opts: string[], v: unknown, major: string, extra: Record<string, unknown> = {}): unknown => _test.guardStudy(F(label, kind, opts, extra), v as never, major)
+check('AI Computer Engineering for CS dropped', g('Major', 'dropdown', CE, 'Computer Engineering', 'Computer Science') === undefined)
+check('AI Mechanical Engineering Technology dropped', g('Major', 'dropdown', ['Mechanical Engineering Technology', 'Civil Engineering'], 'Mechanical Engineering Technology', 'Mechanical Engineering') === undefined)
+check('AI exact option kept', g('Major', 'dropdown', ['Finance', 'Accounting'], 'Finance', 'Finance') === 'Finance')
+check('AI answer for an empty major dropped', g('Major', 'dropdown', ['Finance'], 'Finance', '') === undefined)
+check('AI Business Economics for Economics dropped', g('Major', 'combobox', ['Business Economics', 'Economics'], 'Business Economics', 'Economics') === undefined)
+check('free-text major must equal the profile', g('Field of study', 'textarea', [], 'Aerospace', 'Finance') === 'Finance')
+check('free-text with no major dropped', g('Field of study', 'textarea', [], 'Aerospace', '') === undefined)
+check('checkbox list keeps only acceptable values', JSON.stringify(g('Major', 'checkboxes', ['Finance', 'Accounting', 'Economics'], ['Finance', 'Accounting'], 'Finance')) === '["Finance"]')
+check('checkbox list with none acceptable dropped', g('Major', 'checkboxes', ['Accounting'], ['Accounting'], 'Finance') === undefined)
+check('boolean answer for a study field dropped', g('Major', 'checkboxes', [], true, 'Finance') === undefined)
+check('non-study field untouched', g('Do you need sponsorship?', 'dropdown', ['Yes', 'No'], 'No', 'Finance') === 'No')
+for (const [label, section, want] of [
+  ['Major', '', true], ['Majors', '', true], ['Major / Minor', '', true], ['Field of study (other)', '', true], ['Fields of study', '', true], ['Areas of study', '', true], ['Concentration', '', true],
+  ['Course of study', '', true], ['Academic program', '', true], ['Degree program', '', true], ['Specialisation', '', true], ['Specialization', '', true], ['Program', 'Education', true], ['Program name', 'Education 1', true],
+  ['Field', 'School', true], ['Subject', 'Education', true],
+  ['Program', '', false], ['Referral program', '', false], ['How did you hear about this program?', '', false], ['Subject', 'Contact', false], ['Field', 'Work Experience 1', false],
+  ['If other, please specify your major', '', false], ['Minor', 'Education', false], ['Major accomplishment', '', false], ['Describe a major project', '', false], ['Do you have a majority stake?', '', false]
+] as [string, string, boolean][]) check(`isStudy(${label} | ${section}) = ${want}`, _test.isStudy(F(label, 'text', [], { section })) === want)
+check('isStudy covers textarea', _test.isStudy(F('Major', 'textarea')) && _test.isStudy(F('Major', 'checkboxes')) && !_test.isStudy(F('Major', 'file')))
+const rule = (label: string): string => _test.ruleAnswer(F(label, 'text'), { major: 'MAJ', school: 'SCH' } as never, {} as never)
+check('rule: major', rule('Major') === 'MAJ' && rule('Field of study') === 'MAJ' && rule('College major') === 'MAJ')
+check('rule: majority / major accomplishment are not the major', rule('Majority shareholder?') !== 'MAJ' && rule('Major accomplishment') !== 'MAJ')
+check('rule: school', rule('University') === 'SCH')
 console.log('allowed broader categories:'); for (const m of ['Mechanical Engineering', 'Finance', 'Accounting', 'Commerce', 'Business Administration', 'Economics', 'Computer Science', 'Data Science', 'Statistics', 'Electrical Engineering Technology', '']) console.log(`  ${m || '(empty)'}: ${_test.studyBroader(m).join(' / ') || '(none)'}`)
 console.log(bad ? `${bad} FAILED of ${rows.length}` : `all ${rows.length} passed`); process.exit(bad ? 1 : 0)

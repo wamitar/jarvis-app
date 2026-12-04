@@ -1,0 +1,10 @@
+You are classifying employers for a mechanical-engineering student's internship search in the USA and Canada.
+For each company name decide "large": true ONLY if it is
+ (a) a large employer (roughly 1000+ employees worldwide, or a well-known public or major company), OR
+ (b) a well-funded, larger hardware / deep-tech / aerospace / manufacturing startup (roughly 200+ employees or major funding),
+and it operates in North America.
+Answer false when unsure, when the name is ambiguous or you do not recognise it, when it is a small or local shop, and always for staffing agencies, recruiters, job boards and consultancies that hire on behalf of others (for example "Tech World Networking" style recruiters).
+Reply with ONLY a JSON array, one object per company, in the same order: [{"name": "<exact name given>", "large": true|false, "why": "<max 12 words>"}]
+
+Companies:
+${names.map((n, i) => `${i + 1}. ${n}`).join('\n')}

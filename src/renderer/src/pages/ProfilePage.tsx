@@ -5,8 +5,8 @@ import type { DocKind, Profile, SavedAnswer } from '../../../shared/types'
 import { DOC_KIND_LABEL } from '../../../shared/types'
 import type { Toast } from '../App'
 import { Section, More } from '../components/Section'
-import { FIELDS, type FieldId, type HomeRegion } from '../../../shared/fields'
-import { HOME_REGIONS } from '../components/SetupCard'
+import { FIELDS, parseKeywords, type FieldId, type HomeRegion } from '../../../shared/fields'
+import { HOME_REGIONS, OTHER_HINT } from '../components/SetupCard'
 
 const YESNO = ['', 'Yes', 'No']
 
@@ -42,7 +42,7 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
     <div className="page narrow">
       <div className="head">
         <div><h1>Application profile</h1><p>Typed into application forms. Stored only on this Mac.</p></div>
-        <button className="btn primary" onClick={save} disabled={!dirty}>Save changes</button>
+        <button className="btn primary" onClick={save} disabled={!dirty || (p.field === 'other' && !parseKeywords(p.searchKeywords).length)} title={p.field === 'other' && !parseKeywords(p.searchKeywords).length ? OTHER_HINT : undefined}>Save changes</button>
       </div>
       <Section title="Contact"><div className="stack">
         <div className="grid2">{T('firstName', 'First name')}{T('lastName', 'Last name')}</div>
@@ -67,7 +67,8 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
             {T('major', 'Major (exactly as on your transcript)', 'e.g. Finance, Computer Science, Civil Engineering')}
           </div>
           <p className="muted small">The major is typed into application forms, so it must be exact: write it the way your school's transcript does.</p>
-          {T('searchKeywords', 'Extra job search words (optional, comma-separated)', 'e.g. quantitative, risk, treasury')}
+          {T('searchKeywords', p.field === 'other' ? 'Job search words (required for this field, comma-separated)' : 'Extra job search words (optional, comma-separated)', p.field === 'other' ? 'e.g. kinesiology, physiotherapy' : 'e.g. quantitative, risk, treasury')}
+          {p.field === 'other' && <p className="muted small">{OTHER_HINT}</p>}
           <label className="f"><span>Home region</span>
             <select style={{ width: '100%' }} value={p.homeRegion} onChange={e => { setP({ ...p, homeRegion: e.target.value as HomeRegion }); setDirty(true) }}>{HOME_REGIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
         </div>

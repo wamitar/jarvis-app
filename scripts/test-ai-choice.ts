@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 if (process.argv[2] === 'child') {
   const { aiStatus, askJson, setProvider } = await import('../src/main/ai/claude')
   setProvider(process.argv[3] as 'claude' | 'codex')
+  if (process.argv[4] === 'misses') { for (let i = 0; i < 5; i++) aiStatus(); console.log('RESULT {}'); process.exit(0) }
   const status = aiStatus()
   let answer = '', error = ''
   try { answer = JSON.stringify(await askJson<unknown>('say ok', { timeoutMs: 20000, other: process.argv[4] === 'other' })) } catch (e) { error = String((e as Error).message) }
@@ -60,6 +61,18 @@ for (const c of cases) {
   } else {
     check(`${c.label}: fails with a plain error and runs nothing`, !!r.error && !r.answer && r.calls.length === 0, `${r.error} / ${r.calls.join(',')}`)
   }
+}
+// A missing CLI must not start the (slow) login shell on every call: 5 status checks, one lookup per CLI.
+{
+  const root = mkdtempSync(join(tmpdir(), 'ih-aimiss-'))
+  const home = join(root, 'home'), bin = join(root, 'bin'), log = join(root, 'shell.log'), sh = join(root, 'fakeshell')
+  mkdirSync(home); mkdirSync(bin); writeFileSync(log, '')
+  writeFileSync(sh, `#!/bin/sh\necho "$2" >> "${log}"\nexit 1\n`); chmodSync(sh, 0o755)
+  const env = { ...process.env, HOME: home, IH_CLI_DIRS: bin, IH_CLI_SHELL: sh, PATH: `${bin}:/usr/bin:/bin` }
+  spawnSync(process.execPath, ['--no-warnings', '--import', './scripts/resolve-ts.mjs', fileURLToPath(import.meta.url), 'child', 'claude', 'misses'], { env, encoding: 'utf8', timeout: 60000 })
+  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean)
+  check('misses: login shell started once per missing CLI, not on every call', calls.length === 2, calls.join(' | '))
+  rmSync(root, { recursive: true, force: true })
 }
 console.log(failed ? `\n${failed} FAILED` : '\nall ok')
 process.exit(failed ? 1 : 0)

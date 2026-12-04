@@ -19,17 +19,29 @@ export function resetUsage(): void { usage = { calls: 0, input: 0, output: 0 }; 
 // IH_CLI_DIRS (tests only): replaces the system-wide folders searched and switches the login-shell lookup off, so a
 // test can fake "installed" and "not installed" without touching the real machine.
 const sysDirs = (): string[] => (process.env.IH_CLI_DIRS !== undefined ? process.env.IH_CLI_DIRS.split(':').filter(Boolean) : ['/opt/homebrew/bin', '/usr/local/bin'])
-const shellLookup = (): boolean => process.env.IH_CLI_DIRS === undefined
+// IH_CLI_SHELL (tests only): a stand-in for /bin/zsh, so a test can count how often the login shell is started.
+const shellBin = (): string => process.env.IH_CLI_SHELL || '/bin/zsh'
+const shellLookup = (): boolean => process.env.IH_CLI_DIRS === undefined || !!process.env.IH_CLI_SHELL
+// A CLI that was not found is not looked for again (login shell: slow, up to 8 s) for this long.
+const MISS_MS = 60_000
+const missUntil: Record<string, number> = {}
+function viaShell(name: string): string | null {
+  if (Date.now() < (missUntil[name] || 0)) return null
+  try {
+    const p = execFileSync(shellBin(), ['-lc', `command -v ${name}`], { encoding: 'utf8', timeout: 8000 }).trim()
+    if (p && existsSync(p)) return p
+  } catch { /* not on PATH */ }
+  missUntil[name] = Date.now() + MISS_MS
+  return null
+}
 
 export function findCli(): string | null {
   if (cliPath && existsSync(cliPath)) return cliPath
   const candidates = [join(homedir(), '.local/bin/claude'), join(homedir(), '.claude/local/claude'), ...sysDirs().map(d => join(d, 'claude'))]
   for (const c of candidates) if (existsSync(c)) return (cliPath = c)
   if (!shellLookup()) return null
-  try {
-    const p = execFileSync('/bin/zsh', ['-lc', 'command -v claude'], { encoding: 'utf8', timeout: 8000 }).trim()
-    if (p && existsSync(p)) return (cliPath = p)
-  } catch { /* not on PATH */ }
+  const p = viaShell('claude')
+  if (p) return (cliPath = p)
   return null
 }
 
@@ -81,10 +93,8 @@ export function findCodex(): string | null {
   // The user's own install (~/.local, updatable without an admin password) first, then the system-wide ones.
   for (const c of [join(homedir(), '.local/bin/codex'), ...sysDirs().map(d => join(d, 'codex'))]) if (existsSync(c)) return (codexPath = c)
   if (!shellLookup()) return null
-  try {
-    const p = execFileSync('/bin/zsh', ['-lc', 'command -v codex'], { encoding: 'utf8', timeout: 8000 }).trim()
-    if (p && existsSync(p)) return (codexPath = p)
-  } catch { /* not on PATH */ }
+  const p = viaShell('codex')
+  if (p) return (codexPath = p)
   return null
 }
 /**

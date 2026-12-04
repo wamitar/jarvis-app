@@ -10,7 +10,7 @@ import type { AiStatus } from '../../../shared/api'
 const BIG_TECH = ['Amazon', 'AMD', 'Apple', 'Google', 'Microsoft', 'Netflix', 'NVIDIA', 'Intel', 'Qualcomm', 'OpenAI', 'Anthropic', 'SpaceX']
 // Sites that forbid or block automated readers. The app links to their own search instead.
 // The search is built from the person's field ("mechanical intern" for mechanical, "finance intern" for finance).
-export const blockedLinks = (field: FieldId | '', keywords = ''): [string, string][] => {
+export const blockedLinks = (field: FieldId | ''): [string, string][] => {
   const q = encodeURIComponent(field ? searchTerms(field, '').workday[0] : 'intern')
   return [
     ['Meta', `https://www.metacareers.com/jobs?q=${q}`],

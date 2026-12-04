@@ -69,32 +69,32 @@ const keepers: Record<string, string[]> = {
   finance: ['Investment Banking Summer Analyst', 'Corporate Finance Co-op', 'Financial Analyst Intern', 'Equity Research Intern', 'Risk Management Co-op', 'Treasury Intern', 'Private Equity Summer Analyst'],
   accounting: ['Accounting Co-op', 'Audit Intern', 'Tax Intern', 'Accounts Payable Co-op', 'Financial Reporting Intern', 'Payroll Intern', 'Staff Accountant Intern'],
   business: ['Marketing Intern', 'Business Analyst Co-op', 'Sales Intern', 'Human Resources Intern', 'Strategy Consulting Intern', 'Supply Chain Intern', 'Project Management Co-op'],
-  economics: ['Economics Research Intern', 'Policy Analyst Co-op', 'Economic Analysis Intern', 'Quantitative Research Intern', 'Market Research Intern', 'Statistics Intern', 'Research Intern'],
+  economics: ['Economics Research Intern', 'Policy Analyst Co-op', 'Economic Analysis Intern', 'Quantitative Research Intern', 'Market Research Intern', 'Statistics Intern', 'Economic Research Intern'],
   data: ['Data Science Intern', 'Machine Learning Intern', 'Data Analyst Co-op', 'Business Intelligence Intern', 'Analytics Intern', 'Statistics Research Intern', 'AI Research Intern'],
   software: ['Software Engineering Intern', 'Firmware Engineer Co-op', 'Machine Learning Intern', 'Backend Developer Intern', 'Full Stack Developer Co-op', 'DevOps Intern', 'Mobile Developer Intern'],
   computer: ['Computer Engineering Intern', 'Embedded Software Co-op', 'Software Engineering Intern', 'FPGA Design Intern', 'Hardware Engineer Intern', 'Firmware Engineer Co-op', 'Cloud Engineer Intern'],
   electrical: ['Electrical Engineering Intern', 'Power Systems Co-op', 'Embedded Systems Intern', 'Hardware Engineer Intern', 'FPGA Design Intern', 'Power Electronics Co-op', 'Controls Engineering Intern'],
   civil: ['Structural Engineering Co-op', 'Transportation Planning Intern', 'Geotechnical Engineering Intern', 'Water Resources Engineering Intern', 'Civil Engineering Intern', 'Construction Management Co-op', 'Environmental Engineering Intern'],
   chemical: ['Chemical Engineering Intern', 'Process Engineering Co-op', 'Process Safety Intern', 'Polymer Engineering Intern', 'Refinery Operations Intern', 'Petrochemical Intern', 'Pharmaceutical Manufacturing Co-op'],
-  biomedical: ['Biomedical Engineering Intern', 'Medical Device Co-op', 'Clinical Research Intern', 'Regulatory Affairs Intern', 'Biotech Intern', 'Bioinformatics Co-op', 'Healthcare Technology Intern'],
+  biomedical: ['Biomedical Engineering Intern', 'Medical Device Co-op', 'Clinical Engineering Intern', 'Biotech Intern', 'Bioinformatics Co-op', 'Healthcare Technology Intern', 'Regulatory Affairs Intern'],
   industrial: ['Industrial Engineering Intern', 'Supply Chain Co-op', 'Manufacturing Engineering Intern', 'Logistics Intern', 'Operations Research Intern', 'Continuous Improvement Co-op', 'Lean Six Sigma Intern'],
   aerospace: ['Aerospace Engineering Intern', 'Propulsion Co-op', 'Avionics Intern', 'Flight Test Intern', 'Mechanical Engineering Intern', 'Structures Co-op', 'Spacecraft Systems Intern']
 }
 const rejecters: Record<string, string[]> = {
   mechanical: ['Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Accounting Co-op', 'Data Science Intern', 'Electrical Engineering Intern', 'Financial Analyst Intern'],
-  finance: ['Mechanical Engineering Intern', 'Software Engineer Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Recruiting Intern', 'Data Engineering Intern', 'Electrical Engineering Intern'],
+  finance: ['Software Developer Intern - Bank', 'Mechanical Engineering Intern', 'Software Engineer Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Recruiting Intern', 'Data Engineering Intern', 'Electrical Engineering Intern'],
   accounting: ['Mechanical Engineering Intern', 'Software Engineer Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Data Science Intern', 'Sales Intern'],
-  business: ['Mechanical Engineering Intern', 'Software Engineer Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Chemical Engineering Intern', 'Firmware Engineer Co-op', 'Data Engineer Intern'],
-  economics: ['Mechanical Engineering Intern', 'Software Engineer Intern', 'Civil Engineering Co-op', 'Marketing Intern', 'Electrical Engineering Intern', 'Nursing Intern', 'Recruiting Intern'],
-  data: ['Mechanical Engineering Intern', 'Civil Engineering Co-op', 'Marketing Intern', 'Recruiting Intern', 'Accounting Co-op', 'Legal Intern', 'Electrical Engineering Intern'],
+  business: ['Software Developer Intern - Bank', 'Mechanical Engineering Intern', 'Software Engineer Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Chemical Engineering Intern', 'Firmware Engineer Co-op', 'Data Engineer Intern'],
+  economics: ['Clinical Research Intern', 'Research Intern', 'Mechanical Engineering Intern', 'Software Engineer Intern', 'Civil Engineering Co-op', 'Marketing Intern', 'Electrical Engineering Intern', 'Nursing Intern', 'Recruiting Intern'],
+  data: ['Data Entry Intern', 'Data Structures Intern', 'Mechanical Engineering Intern', 'Civil Engineering Co-op', 'Marketing Intern', 'Recruiting Intern', 'Accounting Co-op', 'Legal Intern', 'Electrical Engineering Intern'],
   software: ['Financial Analyst Intern', 'Mechanical Engineering Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Recruiting Intern', 'Accounting Co-op', 'Sales Intern'],
   computer: ['Financial Analyst Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Mechanical Engineering Intern', 'Accounting Co-op', 'Human Resources Intern', 'Sales Intern'],
   electrical: ['Investment Banking Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Software Engineer Intern', 'Accounting Co-op', 'Mechanical Engineering Intern', 'Human Resources Intern'],
-  civil: ['Investment Banking Analyst Intern', 'Software Engineer Intern', 'Marketing Intern', 'Accounting Co-op', 'Electrical Engineering Intern', 'Data Science Intern', 'Recruiting Intern'],
+  civil: ['Data Structures Intern', 'Investment Banking Analyst Intern', 'Software Engineer Intern', 'Marketing Intern', 'Accounting Co-op', 'Electrical Engineering Intern', 'Data Science Intern', 'Recruiting Intern'],
   chemical: ['Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Accounting Co-op', 'Mechanical Engineering Intern'],
-  biomedical: ['Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Mechanical Engineering Intern', 'Accounting Co-op'],
-  industrial: ['Software Engineer Intern', 'Investment Banking Intern', 'Marketing Intern', 'Accounting Co-op', 'Legal Intern', 'Data Science Intern', 'Electrical Engineering Intern'],
-  aerospace: ['Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Accounting Co-op', 'Legal Intern', 'Data Science Intern', 'Human Resources Intern']
+  biomedical: ['Clinical Research Intern', 'Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Civil Engineering Co-op', 'Electrical Engineering Intern', 'Mechanical Engineering Intern', 'Accounting Co-op'],
+  industrial: ['Film Production Intern', 'Operations Intern', 'Sales Operations Intern', 'Software Engineer Intern', 'Investment Banking Intern', 'Marketing Intern', 'Accounting Co-op', 'Legal Intern', 'Data Science Intern', 'Electrical Engineering Intern'],
+  aerospace: ['Data Structures Intern', 'Software Engineer Intern', 'Finance Intern', 'Marketing Intern', 'Accounting Co-op', 'Legal Intern', 'Data Science Intern', 'Human Resources Intern']
 }
 for (const f of Object.keys(keepers)) {
   setRulesFromProfile({ field: f as FieldId })
@@ -115,6 +115,16 @@ check('no field given (old callers) = mechanical rules', checkJob(mk('Mechanical
 setRulesFromProfile({ field: 'software' })
 check('software: body words decide a vague title', [checkJob({ ...mk('Engineering Intern'), description: 'Write Python and SQL services.' }).keep, checkJob({ ...mk('Engineering Intern'), description: 'You will sell things.' }).keep], [true, false])
 check('software: needs-description title is read first', checkJob(mk('Engineering Intern')).needBody, true)
+
+// Generic body words alone do not let a loosely related role through.
+const withBody = (field: FieldId, title: string, description: string): boolean => { setRulesFromProfile({ field }); return checkJob({ ...mk(title), description }).keep }
+check('business: excel/powerpoint alone is not enough', withBody('business', 'Operations Intern', 'You will use Excel and PowerPoint, with customer communication and budget reporting.'), false)
+check('business: real business words are enough', withBody('business', 'Operations Intern', 'Support sales strategy and business development with stakeholders.'), true)
+check('finance: excel/risk/budget alone is not enough', withBody('finance', 'Associate Intern', 'Use Excel to track risk, budget and forecast items.'), false)
+check('finance: finance words are enough', withBody('finance', 'Associate Intern', 'Build a financial model and valuation for the investment team.'), true)
+check('electrical: power/digital/signals alone is not enough', withBody('electrical', 'Engineering Intern', 'Digital signals, power, and C++ code.'), false)
+check('electrical: circuit words are enough', withBody('electrical', 'Engineering Intern', 'Design circuits and PCB layouts in Altium.'), true)
+check('software: code/api/git/cloud alone is not enough', withBody('software', 'Engineering Intern', 'Write code, use git, and call an api in the cloud.'), false)
 
 // ---- Extra keywords.
 setRulesFromProfile({ field: 'other', searchKeywords: 'Sustainability, ESG' })
