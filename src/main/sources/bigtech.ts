@@ -2,14 +2,17 @@
 // none of them needs a login. Meta and Tesla are absent: their sites refuse automated readers.
 import type { Board, RawJob } from '../../shared/types'
 import { UA, getJson, htmlToText } from './util'
+import { searchTerms, type SearchTerms } from '../../shared/fields'
+import { activeRules } from '../filter'
 
-const QUERIES = ['mechanical engineer intern', 'hardware engineer intern', 'mechanical co-op']
+// Search words follow the profile's field; for mechanical engineering they are the original lists.
+const terms = (): SearchTerms => { const r = activeRules(); return searchTerms(r.field || 'other', r.keywords) }
 
 export async function fetchAmazon(b: Board): Promise<RawJob[]> {
   interface AJob { id_icims: string; title: string; normalized_location?: string; location?: string; job_path: string; description?: string
     basic_qualifications?: string; preferred_qualifications?: string; posted_date?: string }
   const seen = new Map<string, RawJob>()
-  for (const q of QUERIES) {
+  for (const q of terms().amazon) {
     const data = await getJson<{ jobs?: AJob[] }>(`https://www.amazon.jobs/en/search.json?base_query=${encodeURIComponent(q)}&result_limit=100&offset=0`)
     for (const j of data.jobs || []) {
       if (seen.has(j.id_icims)) continue
@@ -28,7 +31,7 @@ export async function fetchAmazon(b: Board): Promise<RawJob[]> {
 /** Google's careers page embeds its results as a data array; positions in that array are read defensively. */
 export async function fetchGoogle(b: Board): Promise<RawJob[]> {
   const seen = new Map<string, RawJob>()
-  for (const q of ['mechanical engineer intern', 'hardware engineering intern', 'product design engineering intern']) {
+  for (const q of terms().google) {
     for (let page = 1; page <= 2; page++) {
       const r = await fetch(`https://www.google.com/about/careers/applications/jobs/results/?q=${encodeURIComponent(q)}&page=${page}`, { headers: UA, signal: AbortSignal.timeout(25_000) })
       if (!r.ok) throw new Error(`${r.status} from google.com careers`)
@@ -61,7 +64,7 @@ export async function fetchApple(b: Board): Promise<RawJob[]> {
   interface PJob { positionId?: string; id?: string; postingTitle?: string; transformedPostingTitle?: string; jobSummary?: string; postingDate?: string
     postDateInGMT?: string; locations?: { name?: string; countryName?: string }[]; team?: { teamName?: string } }
   const seen = new Map<string, RawJob>()
-  for (const q of ['mechanical engineering internship', 'hardware engineering intern', 'undergrad engineering internships', 'product design intern']) {
+  for (const q of terms().apple) {
     const r = await fetch(`https://jobs.apple.com/en-us/search?search=${encodeURIComponent(q)}&sort=relevance`, { headers: UA, signal: AbortSignal.timeout(25_000) })
     if (!r.ok) throw new Error(`${r.status} from jobs.apple.com`)
     const html = await r.text()
@@ -93,7 +96,7 @@ export async function fetchEightfold(b: Board): Promise<RawJob[]> {
   const polite = async <T>(url: string): Promise<T> => {
     try { return await getJson<T>(url) } catch (e) { if (!/^429/.test((e as Error).message)) throw e; await pause(8000); return getJson<T>(url) }
   }
-  for (const [n, q] of QUERIES.entries()) {
+  for (const [n, q] of terms().amazon.entries()) {
     if (n) await pause(2500)
     interface Pos { id: number | string; name: string; locations?: string[]; location?: string; postedTs?: number; t_create?: number; job_description?: string
       positionUrl?: string; canonicalPositionUrl?: string }
@@ -153,7 +156,7 @@ export async function fetchOracle(b: Board): Promise<RawJob[]> {
   const [host, site] = b.id.split('|')
   interface Req { Id: string; Title: string; PostedDate?: string; PrimaryLocation?: string; secondaryLocations?: { Name?: string }[] }
   const seen = new Map<string, RawJob>()
-  for (const q of b.queries ?? ['mechanical intern', 'engineering intern', 'engineering co-op']) {
+  for (const q of b.queries ?? terms().oracle) {
     for (let offset = 0; offset < 100; offset += 50) {
       const d = await getJson<{ items?: { requisitionList?: Req[] }[] }>(`https://${host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=${site},keyword=%22${encodeURIComponent(q)}%22,limit=50,offset=${offset}`)
       const reqs = d.items?.[0]?.requisitionList || []

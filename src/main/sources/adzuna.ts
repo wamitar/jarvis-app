@@ -1,18 +1,21 @@
 // Adzuna search API. Optional: needs a free app id and key from developer.adzuna.com, entered in Settings.
 import type { RawJob } from '../../shared/types'
 import { getJson, htmlToText } from './util'
+import { searchTerms } from '../../shared/fields'
+import { activeRules } from '../filter'
 
 interface AdzJob { id: string; title: string; description?: string; redirect_url: string; created?: string
   company?: { display_name?: string }; location?: { display_name?: string; area?: string[] } }
 
 export async function fetchAdzuna(appId: string, appKey: string, bigNames: Set<string>): Promise<RawJob[]> {
   const out = new Map<string, RawJob>()
-  const runs: { country: 'ca' | 'us'; what: string; where?: string }[] = [
-    { country: 'ca', what: 'mechanical engineering intern', where: 'Ontario' },
-    { country: 'ca', what: 'mechanical engineering co-op', where: 'Ontario' },
-    { country: 'ca', what: 'mechanical engineering intern' },
-    { country: 'us', what: 'mechanical engineering intern' }
-  ]
+  const { field, keywords, home } = activeRules()
+  // Home region 'ontario' also searches Ontario by name; the other regions search all of Canada and the USA.
+  const runs: { country: 'ca' | 'us'; what: string; where?: string }[] = []
+  for (const t of searchTerms(field || 'other', keywords).adzuna) {
+    const run = { country: t.country, what: t.what, ...(t.home && home === 'ontario' ? { where: 'Ontario' } : {}) }
+    if (!runs.some(r => r.country === run.country && r.what === run.what && r.where === run.where)) runs.push(run)
+  }
   for (const run of runs) {
     for (let page = 1; page <= 2; page++) {
       const q = new URLSearchParams({ app_id: appId, app_key: appKey, results_per_page: '50', what: run.what, max_days_old: '45' })

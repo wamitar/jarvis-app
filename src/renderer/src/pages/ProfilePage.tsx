@@ -5,13 +5,15 @@ import type { DocKind, Profile, SavedAnswer } from '../../../shared/types'
 import { DOC_KIND_LABEL } from '../../../shared/types'
 import type { Toast } from '../App'
 import { Section, More } from '../components/Section'
+import { FIELDS, type FieldId, type HomeRegion } from '../../../shared/fields'
+import { HOME_REGIONS } from '../components/SetupCard'
 
 const YESNO = ['', 'Yes', 'No']
 
 export function ProfilePage({ state, reload, notify }: { state: AppState; reload: () => Promise<void>; notify: Toast }) {
   const [p, setP] = useState<Profile>(state.profile)
   const [dirty, setDirty] = useState(false)
-  type TextKey = Exclude<keyof Profile, 'moreProjects' | 'answers'>
+  type TextKey = Exclude<keyof Profile, 'moreProjects' | 'answers' | 'field' | 'homeRegion'>
   type Project = Profile['moreProjects'][number]
   const set = (k: TextKey, v: string): void => { setP({ ...p, [k]: v }); setDirty(true) }
   const projects = p.moreProjects || []
@@ -52,8 +54,24 @@ export function ProfilePage({ state, reload, notify }: { state: AppState; reload
       </div></Section>
       <Section title="School"><div className="stack">
         <div className="grid2">{T('school', 'School')}{T('degree', 'Degree', 'Bachelor of Applied Science')}</div>
-        <div className="grid3">{T('major', 'Major')}{T('gpa', 'GPA', '3.7 / 4.0')}{T('graduation', 'Expected graduation', 'April 2028')}</div>
+        <div className="grid2">{T('gpa', 'GPA', '3.7 / 4.0')}{T('graduation', 'Expected graduation', 'April 2028')}</div>
       </div></Section>
+      <Section title="Field and job search" hint="Decides which jobs are searched for and kept. The major is typed into application forms, so it must be exact.">
+        <div className="stack">
+          <div className="grid2">
+            <label className="f"><span>Field (required)</span>
+              <select style={{ width: '100%' }} value={p.field} onChange={e => { setP({ ...p, field: e.target.value as FieldId | '' }); setDirty(true) }}>
+                <option value="">Choose your field…</option>
+                {FIELDS.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+              </select></label>
+            {T('major', 'Major (exactly as on your transcript)', 'e.g. Finance, Computer Science, Civil Engineering')}
+          </div>
+          <p className="muted small">The major is typed into application forms, so it must be exact: write it the way your school's transcript does.</p>
+          {T('searchKeywords', 'Extra job search words (optional, comma-separated)', 'e.g. quantitative, risk, treasury')}
+          <label className="f"><span>Home region</span>
+            <select style={{ width: '100%' }} value={p.homeRegion} onChange={e => { setP({ ...p, homeRegion: e.target.value as HomeRegion }); setDirty(true) }}>{HOME_REGIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+        </div>
+      </Section>
       <Section title="Work eligibility and timing"><div className="stack">
         {T('citizenship', 'Citizenship (every country you are a citizen of)', 'Canada')}
         {T('citizenshipDates', 'When you got each citizenship (some employers ask, e.g. nuclear and defence)', 'Canada: 2005-03-14 (by birth); United States: 2005-03-14 (by birth)')}

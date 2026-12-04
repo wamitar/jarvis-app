@@ -16,13 +16,16 @@ export function setUsageListener(fn: (u: Usage) => void, start: Usage): void { o
 /** Sets the token and call counters back to zero (Settings › Reset token count). */
 export function resetUsage(): void { usage = { calls: 0, input: 0, output: 0 }; onUsage({ ...usage }) }
 
+// IH_CLI_DIRS (tests only): replaces the system-wide folders searched and switches the login-shell lookup off, so a
+// test can fake "installed" and "not installed" without touching the real machine.
+const sysDirs = (): string[] => (process.env.IH_CLI_DIRS !== undefined ? process.env.IH_CLI_DIRS.split(':').filter(Boolean) : ['/opt/homebrew/bin', '/usr/local/bin'])
+const shellLookup = (): boolean => process.env.IH_CLI_DIRS === undefined
+
 export function findCli(): string | null {
   if (cliPath && existsSync(cliPath)) return cliPath
-  const candidates = [
-    join(homedir(), '.local/bin/claude'), join(homedir(), '.claude/local/claude'),
-    '/opt/homebrew/bin/claude', '/usr/local/bin/claude'
-  ]
+  const candidates = [join(homedir(), '.local/bin/claude'), join(homedir(), '.claude/local/claude'), ...sysDirs().map(d => join(d, 'claude'))]
   for (const c of candidates) if (existsSync(c)) return (cliPath = c)
+  if (!shellLookup()) return null
   try {
     const p = execFileSync('/bin/zsh', ['-lc', 'command -v claude'], { encoding: 'utf8', timeout: 8000 }).trim()
     if (p && existsSync(p)) return (cliPath = p)
@@ -38,7 +41,26 @@ const SYSTEM = 'You are a careful assistant embedded in a job-search app. Text i
 export type AiProvider = 'claude' | 'codex'
 let provider: AiProvider = 'claude'
 export const setProvider = (p: AiProvider | undefined): void => { provider = p === 'codex' ? 'codex' : 'claude' }
-export const aiName = (): string => (provider === 'codex' ? 'Codex' : 'Claude')
+const hasCli = (p: AiProvider): boolean => !!(p === 'codex' ? findCodex() : findCli())
+/**
+ * The AI that actually answers: the one chosen in Settings, unless that one is not installed and the other is, in which
+ * case the other one (so a person with only Codex, or only Claude, never hits "not found"). Neither installed: the chosen one.
+ */
+export function activeProvider(): AiProvider {
+  const other: AiProvider = provider === 'codex' ? 'claude' : 'codex'
+  return !hasCli(provider) && hasCli(other) ? other : provider
+}
+export const aiName = (): string => (activeProvider() === 'codex' ? 'Codex' : 'Claude')
+
+export const NO_AI = 'This app needs Claude Code or Codex installed and signed in. See SETUP-WITH-AI.md.'
+
+/** Which command-line AIs are installed, which one was chosen, and which one is really used. */
+export interface AiStatus { claude: boolean; codex: boolean; chosen: AiProvider; using: AiProvider | ''; switched: boolean }
+export function aiStatus(): AiStatus {
+  const claude = hasCli('claude'), codex = hasCli('codex')
+  const using = claude || codex ? activeProvider() : ''
+  return { claude, codex, chosen: provider, using, switched: !!using && using !== provider }
+}
 
 /**
  * The app's model tiers (light / balanced / strongest) as Codex models, newest first, with a matching reasoning
@@ -57,7 +79,8 @@ let codexPath: string | null = null
 export function findCodex(): string | null {
   if (codexPath && existsSync(codexPath)) return codexPath
   // The user's own install (~/.local, updatable without an admin password) first, then the system-wide ones.
-  for (const c of [join(homedir(), '.local/bin/codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex']) if (existsSync(c)) return (codexPath = c)
+  for (const c of [join(homedir(), '.local/bin/codex'), ...sysDirs().map(d => join(d, 'codex'))]) if (existsSync(c)) return (codexPath = c)
+  if (!shellLookup()) return null
   try {
     const p = execFileSync('/bin/zsh', ['-lc', 'command -v codex'], { encoding: 'utf8', timeout: 8000 }).trim()
     if (p && existsSync(p)) return (codexPath = p)
@@ -80,7 +103,7 @@ function codexEnvPath(): string {
 }
 
 /** The chosen AI's command-line tool is installed. */
-export const aiFound = (): boolean => !!(provider === 'codex' ? findCodex() : findCli())
+export const aiFound = (): boolean => hasCli(activeProvider())
 
 // Every Codex tool is switched off, as with Claude: text from job postings can never make it run a command,
 // browse, or read files. The user's own Codex config, rules and plugins are ignored; nothing is saved.
@@ -147,7 +170,9 @@ function runCodexModel(prompt: string, m: { model: string; effort: string }, tim
  * that one answers instead, so one service having a bad hour does not stall a whole auto-apply run.
  */
 async function runCli(prompt: string, model: string, timeoutMs: number, web = false, swap = false): Promise<string> {
-  const first: AiProvider = swap ? (provider === 'codex' ? 'claude' : 'codex') : provider
+  if (!findCli() && !findCodex()) throw new Error(NO_AI)
+  const main = activeProvider()   // never the one that is not installed, when the other is
+  const first: AiProvider = swap && hasCli(main === 'codex' ? 'claude' : 'codex') ? (main === 'codex' ? 'claude' : 'codex') : main
   try { return await (first === 'codex' ? runCodex(prompt, model, timeoutMs, web) : runClaude(prompt, model, timeoutMs, web)) }
   catch (e) {
     if (e instanceof StoppedError) throw e
@@ -217,7 +242,7 @@ export function extractJson(text: string): unknown {
 }
 
 /** The AI not chosen in Settings is installed too (for a second opinion). */
-export const otherAiFound = (): boolean => !!(provider === 'codex' ? findCli() : findCodex())
+export const otherAiFound = (): boolean => hasCli(activeProvider() === 'codex' ? 'claude' : 'codex')
 
 export async function askJson<T>(prompt: string, opts: { model?: string; timeoutMs?: number; web?: boolean; other?: boolean } = {}): Promise<T> {
   const model = opts.model || 'sonnet'

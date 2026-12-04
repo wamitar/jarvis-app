@@ -9,7 +9,11 @@ export interface AppState {
   documents: DocFile[]                              // extra documents attached to applications by kind
 }
 
+/** Which AI command-line tools are installed (Claude Code, Codex), the one chosen in Settings, and the one really used. */
+export interface AiStatus { claude: boolean; codex: boolean; chosen: 'claude' | 'codex'; using: 'claude' | 'codex' | ''; switched: boolean }
+
 export interface Api {
+  aiStatus(): Promise<AiStatus>
   getState(): Promise<AppState>
   importResume(): Promise<Resume | null>
   chooseResumePdf(): Promise<{ name: string; path: string } | null>
@@ -70,5 +74,5 @@ export interface RejectionCheck { searched: number; newEmails: number; rejection
 /** Summary of one scheduled run (kv lastScheduledRun). */
 export interface ScheduledRun { startedAt: string; endedAt?: string; refresh?: { fetched: number; added: number; removed: number; errors: number }; scored?: number; targets?: number; applied?: number; flagged?: number; left?: number; error?: string; refreshError?: string; scoreError?: string; applyError?: string }
 
-export const CHANNELS = ['getState', 'importResume', 'chooseResumePdf', 'addDocuments', 'setDocumentKind', 'removeDocument', 'revealDocument', 'revealResumePdf', 'saveResume', 'saveProfile', 'saveSettings', 'listJobs', 'getJob', 'updateJob', 'refresh',
+export const CHANNELS = ['aiStatus', 'getState', 'importResume', 'chooseResumePdf', 'addDocuments', 'setDocumentKind', 'removeDocument', 'revealDocument', 'revealResumePdf', 'saveResume', 'saveProfile', 'saveSettings', 'listJobs', 'getJob', 'updateJob', 'refresh',
   'score', 'rescore', 'setWorkdayLogin', 'clearWorkdayLogin', 'connectGmail', 'disconnectGmail', 'addJob', 'tailor', 'saveTailored', 'revealPdf', 'prefill', 'fillAgain', 'openExternal', 'getActivity', 'stopAll', 'autoApply', 'clearAutoApplyFlag', 'saveAnswers', 'clearAllAutoApplyFlags', 'getLiveRun', 'getScheduledRun', 'skipAutoApply', 'showAutoApplyShot', 'checkRejections', 'resetUsage', 'exportTracker'] as const

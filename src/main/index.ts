@@ -11,8 +11,9 @@ import { flagAction } from '../shared/flags'
 import type { AppState } from '../shared/api'
 import * as db from './db'
 import { resolveStored } from './sources/linkedin-resolve'
+import { MAJOR_REQUIRED } from './match'
 import { loadCompanySizes } from './sources/company-size'
-import { aiFound, aiName, askJson, resetUsage, setProvider, setUsageListener } from './ai/claude'
+import { aiFound, aiName, aiStatus, askJson, resetUsage, setProvider, setUsageListener } from './ai/claude'
 import * as keychain from './keychain'
 import * as gmail from './mail/gmail'
 import { checkRejections } from './mail/rejections'
@@ -23,6 +24,7 @@ import { getActivity, setActivityListener, stopAll, track, StoppedError } from '
 import { compileLatex, findTectonic, resumeLatex } from './resume/latex'
 import { htmlToPdf, letterHtml, resumeHtml, safeName } from './resume/render'
 import { refreshJobs, scorePending } from './refresh'
+import { loadProfile } from './profile'
 import { allBoards, setDiscoveredBoards } from './sources'
 import { UA, htmlToText, siteFetch } from './sources/util'
 import { canonicalCompany } from './sources/simplify'
@@ -134,7 +136,7 @@ async function tailorJob(jobId: string, withCover: boolean): Promise<Tailored> {
     const job = needJob(jobId)
     const base = db.kvGet('resume', emptyResume())
     if (!hasResume(base)) throw new Error('Add your resume first, on the Resume page.')
-    const profile = { ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) }
+    const profile = loadProfile()
     const bank = bankOf(profile)
     const out = await tailorResume(base, db.kvGet('resumeRaw', ''), job, withCover, profile.extra, settings().writeModel, bank)
     // Typeset it in the LaTeX template and make sure it is one page; if not, have Claude cut it (twice at most).
@@ -214,13 +216,16 @@ function handlers(): void {
   const h = (name: string, fn: (...args: any[]) => unknown, label = ''): void => {
     ipcMain.handle(name, (_e, ...args) => (label ? track(label, async () => fn(...args)) : fn(...args)))
   }
+  // Nothing that scores, tailors or applies starts without a major and a field.
+  const needMajor = (): void => { const p = loadProfile(); if (!p.major?.trim() || !p.field) throw new Error(MAJOR_REQUIRED) }
   h('getActivity', () => getActivity())
+  h('aiStatus', () => aiStatus())
   h('stopAll', () => { stopWatching(); return stopAll() })
 
   h('getState', (): AppState => {
     const resume = db.kvGet('resume', emptyResume())
-    return { resume, hasResume: hasResume(resume), profile: { ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) }, settings: settings(), cliFound: aiFound(),
-      usage: db.kvGet('usage', NO_USAGE), workday: workdayLogin(), gmail: { email: db.kvGet('gmailEmail', '') }, documents: db.kvGet<DocFile[]>('documents', []), lastRefresh: db.kvGet<string | null>('lastRefresh', null), boards: allBoards(settings()), coverage: db.kvGet('coverage', []), resumePdf: resumePdf(), autoApply: db.kvGet<Record<string, AutoApplyResult>>('autoApply', {}) }
+    return { resume, hasResume: hasResume(resume), profile: loadProfile(), settings: settings(), cliFound: aiFound(),
+      usage: db.kvGet('usage', NO_USAGE), workday: workdayLogin(), gmail: { email: db.kvGet('gmailEmail', '') }, documents: db.kvGet<DocFile[]>('documents', []), lastRefresh: db.kvGet<string | null>('lastRefresh', null), boards: allBoards(settings(), loadProfile().field), coverage: db.kvGet('coverage', []), resumePdf: resumePdf(), autoApply: db.kvGet<Record<string, AutoApplyResult>>('autoApply', {}) }
   })
 
   h('importResume', async (): Promise<Resume | null> => {
@@ -267,7 +272,7 @@ function handlers(): void {
   h('revealResumePdf', () => { const r = resumePdf(); if (r) shell.showItemInFolder(r.path) })
   h('saveResume', (r: Resume) => { db.kvSet('resume', normalizeResume(r)) })
   // A changed profile can change which postings pass (term length, sponsorship), so turned-down postings are read again.
-  h('saveProfile', (p: Profile) => { db.kvSet('profile', { ...emptyProfile(), ...p }); db.kvSet('rejectedPostings', {}); db.kvSet('workdayReadAt', {}) })
+  h('saveProfile', (p: Profile) => { db.kvSet('profile', { ...emptyProfile(), ...p }); db.kvSet('rejectedPostings', {}); db.kvSet('workdayReadAt', {}); const np = loadProfile(); setRulesFromProfile(np); loadCompanySizes() })
   h('saveSettings', (s: Settings) => { db.kvSet('settings', { ...defaultSettings(), ...s }); setProvider(s.aiProvider) })
 
   h('listJobs', () => db.listJobs())
@@ -275,7 +280,7 @@ function handlers(): void {
   h('updateJob', (id: string, patch: { status?: JobStatus; notes?: string }) => db.updateJob(id, patch))
   h('refresh', (recheckRejected?: boolean) => exclusive(() => refreshJobs(settings(), progress, !!recheckRejected)), 'Getting jobs')
   h('score', () => exclusive(() => scorePending(settings(), progress)), 'Scoring jobs')
-  h('rescore', () => exclusive(async () => { db.clearScores(); return scorePending(settings(), progress) }), 'Scoring jobs')
+  h('rescore', () => exclusive(async () => { needMajor(); db.clearScores(); return scorePending(settings(), progress) }), 'Scoring jobs')
 
   h('addJob', async (input: { url: string; text: string }): Promise<Job> => {
     const url = (input.url || '').trim()
@@ -293,7 +298,7 @@ function handlers(): void {
       { model: settings().scoreModel })
     if (!info.title || !info.description) throw new Error(`${aiName()} could not find a job posting in that text.`)
     // A pasted posting meets the same rules as the ones the app finds.
-    setRulesFromProfile({ ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) })
+    setRulesFromProfile(loadProfile())
     const company = canonicalCompany(info.company || '') || 'Unknown employer'
     const why = textProblem(info.title, info.description, regionOf(info.location || ''), company)
     if (why) throw new Error(`Not added: ${info.company || 'this posting'} – ${info.title} is a ${why.replace(/^U\.S\. persons only/, 'U.S.-persons-only role')}.`)
@@ -305,7 +310,7 @@ function handlers(): void {
     return needJob(raw.id)
   }, 'Adding a job')
 
-  h('tailor', (jobId: string, withCover: boolean): Promise<Tailored> => tailorJob(jobId, withCover), 'Tailoring a resume')
+  h('tailor', (jobId: string, withCover: boolean): Promise<Tailored> => { needMajor(); return tailorJob(jobId, withCover) }, 'Tailoring a resume')
 
   h('saveTailored', async (jobId: string, resume: Resume, coverLetter: string) => {
     const job = needJob(jobId)
@@ -313,7 +318,7 @@ function handlers(): void {
     const clean = normalizeResume(resume)
     const { path, pages } = await writePdfs(job, clean, coverLetter)
     const prev = db.getTailored(jobId)
-    const t: Tailored = { jobId, resume: clean, coverLetter, changes: prev?.changes || [], warnings: findInventions(base, db.kvGet('resumeRaw', ''), clean, job, bankOf({ ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) })),
+    const t: Tailored = { jobId, resume: clean, coverLetter, changes: prev?.changes || [], warnings: findInventions(base, db.kvGet('resumeRaw', ''), clean, job, bankOf(loadProfile())),
       pdfPath: path, updatedAt: new Date().toISOString() }
     db.saveTailored(t)
     if (['new', 'saved'].includes(job.status)) db.updateJob(jobId, { status: 'tailored' })
@@ -337,7 +342,7 @@ function handlers(): void {
     const tailored: Tailored | null = t && t.pdfPath && existsSync(t.pdfPath) ? { ...t, coverPdfPath }
       : t ? { ...t, pdfPath: own, coverPdfPath }
       : own ? { jobId, resume: db.kvGet('resume', emptyResume()), coverLetter: '', changes: [], warnings: [], pdfPath: own, updatedAt: '' } : null
-    return [job, { ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) }, t?.resume || db.kvGet('resume', emptyResume()), tailored, settings().writeModel]
+    return [job, loadProfile(), t?.resume || db.kvGet('resume', emptyResume()), tailored, settings().writeModel]
   }
   // Workday: the email lives in the app's settings, the password only in the Mac Keychain. Neither is sent to the window.
   const wdHooks = (jobId: string): WorkdayHooks => ({
@@ -349,13 +354,14 @@ function handlers(): void {
     onUpdate: (result: PrefillResult) => send('prefillUpdate', { jobId, result })
   })
   h('prefill', async (jobId: string) => {
+    needMajor()
     const a = await applyArgs(jobId)
     if (!a[0].applyUrl && !a[0].url) throw new Error('This job has no link to open.')
     return prefill(join(app.getPath('userData'), 'apply-browser'), a, wdHooks(jobId))
   }, 'Filling an application')
   h('getLiveRun', () => liveRun())
   h('skipAutoApply', (jobId: string) => skipCurrent(jobId))
-  autoApplyJobs = (ids: string[]) => exclusive(() => { const jobIds = db.withoutDuplicatePostings(ids); startLive(jobIds); return runAutoApply(jobIds, {
+  autoApplyJobs = (ids: string[]) => exclusive(() => { needMajor(); const jobIds = db.withoutDuplicatePostings(ids); startLive(jobIds); return runAutoApply(jobIds, {
     profileDir: join(app.getPath('userData'), 'apply-browser'),
     shotDir: join(app.getPath('userData'), 'autoapply'),
     hidden: settings().autoApplyWindow !== 'minimized',
@@ -414,7 +420,7 @@ function handlers(): void {
   // Answers the user typed for questions auto-apply could not answer: kept in the profile for every later form, and the
   // job's flag is cleared so the next run tries it again.
   h('saveAnswers', (jobId: string, list: SavedAnswer[]) => {
-    const p = { ...emptyProfile(), ...db.kvGet<Profile>('profile', emptyProfile()) }
+    const p = loadProfile()
     const key = (q: string): string => q.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
     const add = (list || []).map(x => ({ q: String(x.q || '').trim().slice(0, 500), a: String(x.a || '').trim().slice(0, 2000), at: new Date().toISOString() })).filter(x => x.q && x.a)
     if (!add.length) return
@@ -424,7 +430,7 @@ function handlers(): void {
   })
   h('clearAutoApplyFlag', (jobId: string) => { const all = db.kvGet<Record<string, AutoApplyResult>>('autoApply', {}); delete all[jobId]; db.kvSet('autoApply', all) })
   h('showAutoApplyShot', (jobId: string) => { const r = db.kvGet<Record<string, AutoApplyResult>>('autoApply', {})[jobId]; if (r?.shot && existsSync(r.shot)) return shell.openPath(r.shot) })
-  h('fillAgain', async (jobId: string) => fillAgain(await applyArgs(jobId), wdHooks(jobId)), 'Filling an application')
+  h('fillAgain', async (jobId: string) => { needMajor(); return fillAgain(await applyArgs(jobId), wdHooks(jobId)) }, 'Filling an application')
   h('setWorkdayLogin', async (email: string, password: string): Promise<WorkdayLogin> => {
     email = String(email || '').trim()
     if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('Enter a valid email address.')

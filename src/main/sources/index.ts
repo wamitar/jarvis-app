@@ -1,5 +1,8 @@
 import type { Board, RawJob, Settings } from '../../shared/types'
 import { BOARDS } from '../companies'
+import * as companies from '../companies'
+import { activeRules } from '../filter'
+import { familiesOf, type FieldFamily, type FieldId } from '../../shared/fields'
 import { fetchGreenhouse } from './greenhouse'
 import { fetchPinpoint } from './pinpoint'
 import { fetchIcims } from './icims'
@@ -36,9 +39,15 @@ export const FETCHERS_FOR_TEST = FETCHERS
 let discovered: Board[] = []
 export const setDiscoveredBoards = (b: Board[]): void => { discovered = b }
 
-export function allBoards(settings: Settings): Board[] {
+// Extra employers per field family (software, civil, business), from companies.ts. Hardware uses BOARDS as they are.
+// Read through the namespace so a companies.ts without FIELD_BOARDS still works.
+const fieldBoards = (): Partial<Record<FieldFamily, Board[]>> => (companies as { FIELD_BOARDS?: Partial<Record<FieldFamily, Board[]>> }).FIELD_BOARDS ?? {}
+
+/** Every board a refresh reads. The field defaults to the one the filter is set to; mechanical adds nothing to BOARDS. */
+export function allBoards(settings: Settings, field?: FieldId | ''): Board[] {
   const seen = new Set<string>()
-  return [...BOARDS, ...settings.customBoards, ...discovered].filter(b => { const k = `${b.ats}:${b.id}`; if (seen.has(k)) return false; seen.add(k); return true })
+  const extra = familiesOf(field === undefined ? activeRules().field : field).filter(f => f !== 'hardware').flatMap(f => fieldBoards()[f] ?? [])
+  return [...BOARDS, ...extra, ...settings.customBoards, ...discovered].filter(b => { const k = `${b.ats}:${b.id}`; if (seen.has(k)) return false; seen.add(k); return true })
 }
 
 /** Workday sites read successfully in the last this-many ms are not read again (they throttle, and change slowly). */

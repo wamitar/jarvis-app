@@ -1,5 +1,10 @@
 // End-to-end run of the real app against a throwaway data folder and a fictional resume.
-// Usage: node scripts/e2e.mjs <outDir> [steps]   steps: comma list of import,refresh,list,score,tailor,prefill,workday
+// Usage: node scripts/e2e.mjs <outDir> [steps]   steps: comma list of setup,import,refresh,list,score,tailor,prefill,workday
+// Needs `npm run build` first (the app is started from out/). Most steps need network and a signed-in Claude Code or Codex.
+// E2E_PERSONA=finance runs a second fictional student (Finance, BCom) in its own data folder; its default step is
+// `setup`, which needs neither network nor AI: it checks Get jobs is blocked until field and major are set, that the
+// saved profile has field finance and major Finance, and that "Mechanical" appears nowhere. Resume import, refresh and
+// scoring can be added to the finance run by listing them, but they use the network and the AI.
 import { _electron as electron, chromium } from 'playwright-core'
 import { mkdirSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -7,12 +12,16 @@ import { randomBytes } from 'node:crypto'
 import { startMockWorkday } from './mock-workday.mjs'
 
 const out = resolve(process.argv[2] || './e2e-out')
-const steps = (process.argv[3] || 'import,refresh,list,score,tailor,prefill').split(',')
+const persona = process.env.E2E_PERSONA === 'finance' ? 'finance' : 'mechanical'
+const steps = (process.argv[3] || (persona === 'finance' ? 'setup' : 'import,refresh,list,score,tailor,prefill')).split(',')
+const P = persona === 'finance'
+  ? { first: 'Priya', last: 'Nair', school: 'Lakeview University', degree: 'BCom', major: 'Finance', fieldId: 'finance', fieldLabel: 'Finance' }
+  : { first: 'Sam', last: 'Rivera', school: 'University of Waterloo', degree: 'BASc', major: 'Mechanical Engineering', fieldId: 'mechanical', fieldLabel: 'Mechanical Engineering' }
 mkdirSync(out, { recursive: true })
 const pdf = join(out, 'sample-resume.pdf')
 const log = (...a) => console.log('[e2e]', ...a)
 
-if (!existsSync(pdf)) {
+if (!existsSync(pdf) && steps.some(x => x !== 'setup')) {
   const b = await chromium.launch({ channel: 'chrome' })
   const p = await b.newPage()
   await p.setContent(`<body style="font:11pt Helvetica;margin:40px"><h1 style="margin:0">Sam Rivera</h1>
@@ -29,7 +38,7 @@ if (!existsSync(pdf)) {
 }
 
 // E2E_APP = path to a packaged app's executable, to test the build instead of the source tree.
-const app = await electron.launch({ ...(process.env.E2E_APP ? { executablePath: process.env.E2E_APP, args: [] } : { args: ['.'] }), env: { ...process.env, IH_USER_DATA: join(out, 'data'), IH_ONLY_BOARDS: process.env.IH_ONLY_BOARDS || 'zoox,skydio,magna', IH_WD_TEST_HOST: '127.0.0.1' } })
+const app = await electron.launch({ ...(process.env.E2E_APP ? { executablePath: process.env.E2E_APP, args: [] } : { args: ['.'] }), env: { ...process.env, IH_USER_DATA: join(out, persona === 'finance' ? 'data-finance' : 'data'), IH_ONLY_BOARDS: process.env.IH_ONLY_BOARDS || 'zoox,skydio,magna', IH_WD_TEST_HOST: '127.0.0.1' } })
 const w = await app.firstWindow()
 w.on('console', m => { if (m.type() === 'error') log('renderer error:', m.text()) })
 w.on('pageerror', e => log('page error:', e.message))
@@ -38,8 +47,61 @@ log('window title:', await w.title(), '| brand:', await w.locator('.brand').text
 const pickJob = () => (process.env.E2E_JOB ? w.locator('.job', { hasText: process.env.E2E_JOB }).first() : w.locator('.job').first())
 const shot = async n => { await w.screenshot({ path: join(out, n + '.png') }); log('screenshot', n) }
 const toast = async () => (await w.locator('.toast').first().textContent({ timeout: 500 }).catch(() => null))
+let failures = 0
+const check = (name, ok, extra = '') => { log(ok ? 'PASS' : 'FAIL', name, ok ? '' : extra); if (!ok) failures++ }
+// Everything a person can see on the current page: text outside drop-downs, input values and the chosen drop-down labels.
+const visible = () => w.evaluate(() => {
+  const c = document.querySelector('.main').cloneNode(true); const vals = []
+  for (const i of document.querySelectorAll('.main input, .main textarea')) vals.push(i.value)
+  for (const sel of document.querySelectorAll('.main select')) vals.push(sel.selectedOptions[0]?.textContent || '')
+  c.querySelectorAll('select').forEach(x => x.remove())
+  return c.innerText + '\n' + vals.join('\n')
+})
+const getProfile = () => w.evaluate(async () => (await window.api.getState()).profile)
+const nav = n => w.getByRole('button', { name: n, exact: true }).first().click()
 try {
+  if (steps.includes('setup')) {
+    await w.waitForSelector('text=Welcome: set up your search')
+    await shot(`00-setup-${persona}`)
+    const get = w.getByRole('button', { name: 'Get jobs' })
+    check('Get jobs is disabled before field and major are set', await get.isDisabled())
+    check('setup card explains why', /stay off until this is saved/.test(await w.locator('.card.section').first().innerText()))
+    const err = await w.evaluate(() => window.api.refresh().then(() => '', e => String(e.message || e)))
+    check('refresh without a field says "Choose your field in Profile first"', /Choose your field in Profile first/.test(err), err)
+    const card = w.locator('.card.section:has-text("Welcome")')
+    const save = card.getByRole('button', { name: 'Save and continue' })
+    check('Save is disabled with nothing chosen', await save.isDisabled())
+    check('major box starts empty', (await card.locator('input').first().inputValue()) === '')
+    await card.locator('select').first().selectOption(P.fieldId)
+    check('Save is still disabled with no major', await save.isDisabled())
+    await card.locator('input').first().fill(P.major)
+    await save.click()
+    await w.waitForSelector('text=Welcome: set up your search', { state: 'detached', timeout: 10000 })
+    check('Get jobs is enabled after the setup card is saved', await get.isEnabled())
+    await nav('Profile')
+    await w.locator('label.f:has-text("First name") input').fill(P.first)
+    await w.locator('label.f:has-text("Last name") input').fill(P.last)
+    await w.locator('label.f:has-text("School") input').first().fill(P.school)
+    await w.locator('label.f:has-text("Degree") input').fill(P.degree)
+    await w.getByRole('button', { name: 'Save changes' }).click()
+    await w.waitForSelector('.toast:has-text("Profile saved")')
+    await shot(`01-profile-${persona}`)
+    const prof = await getProfile()
+    check(`saved profile has field ${P.fieldId} and major ${P.major}`, prof.field === P.fieldId && prof.major === P.major, JSON.stringify({ f: prof.field, m: prof.major }))
+    check('saved profile has the fictional school and degree', prof.school === P.school && prof.degree === P.degree)
+    if (persona === 'finance') {
+      check('nothing in the saved profile says Mechanical', !/mechanical/i.test(JSON.stringify(prof)))
+      for (const page of ['Profile', 'Jobs', 'Settings', 'Resume', 'Applications']) {
+        await nav(page); await w.waitForTimeout(300)
+        const t = await visible()
+        check(`nothing on the ${page} page says Mechanical`, !/mechanical/i.test(t), (t.match(/.{0,40}mechanical.{0,40}/i) || [''])[0])
+      }
+      await nav('Profile')
+      check('Profile field drop-down reads Finance', (await w.locator('label.f:has-text("Field (required)") select').evaluate(e => e.selectedOptions[0].textContent)) === 'Finance')
+    }
+  }
   if (steps.includes('import')) {
+    await nav('Resume')
     await shot('01-first-run')
     await app.evaluate(({ dialog }, p) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [p] }) }, pdf)
     await w.getByRole('button', { name: /Import PDF|Replace from PDF/ }).click()
@@ -54,6 +116,8 @@ try {
     await w.locator('label.f:has-text("Need visa sponsorship") select').selectOption('Yes')
     await w.locator('label.f:has-text("Expected graduation") input').fill('April 2029')
     await w.locator('label.f:has-text("Available from") input').fill('May 2027')
+    await w.locator('label.f:has-text("Field (required)") select').selectOption(P.fieldId)
+    await w.locator('label.f:has-text("Major (exactly") input').fill(P.major)
     await w.getByRole('button', { name: 'Save changes' }).click()
     await shot('03-profile')
   }
@@ -184,6 +248,7 @@ try {
       mock.close()
     }
   }
-} catch (e) { log('FAILED:', e.message.split('\n').slice(0, 4).join(' / ')); log('toast:', await toast()); await shot('99-failure') }
+  if (failures) { log(failures, 'check(s) failed'); process.exitCode = 1 }
+} catch (e) { process.exitCode = 1; log('FAILED:', e.message.split('\n').slice(0, 4).join(' / ')); log('toast:', await toast()); await shot('99-failure') }
 log('usage:', (await w.locator('.usage').innerText()).replace(/\n/g, ' | '))
 if (!process.env.E2E_KEEP_OPEN) await app.close()
