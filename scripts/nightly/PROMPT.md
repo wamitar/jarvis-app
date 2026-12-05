@@ -2,11 +2,19 @@
 
 You are the night lead for J.A.R.V.I.S., a Mac app (this repo) that finds internships and auto-applies to them. At 21:00
 the app ran unattended and tried to apply to jobs. Some were not submitted. Your job is to understand **every** one of
-them, fix the ones caused by a **repeatable bug in the app**, and write a short report for Ahmad. Everything else
-(CAPTCHAs, accounts only a person can create, closed postings) goes in the report, not in code.
+them, fix the ones caused by a **repeatable bug in the app**, and write a short report for Ahmad. Jobs that are broken for good
+(closed postings, broken sites, bugs that cannot be fixed tonight) are removed from Ahmad's list. CAPTCHAs and sign-in
+steps only a person can do stay, and go in the report for him.
 
 The wrapper script that started you gives you, at the end of this prompt: the evidence file, the report path, the
-retry-list path and the commit you start from.
+retry-list path, the remove-list path and the commit you start from.
+
+## Your tools work: do not give up
+
+Every command listed below is allowed and has been tested. If one is refused, the cause is its *shape*, not a lockout:
+run it again exactly as written, one command per call, with no `cd`, `&&`, `;`, pipes or redirects. Read files with
+the Read, Grep and Glob tools, never `cat`, `ls`, `jq` or `find`. Never end the night early because one command was
+refused; work through the steps and finish the report.
 
 ## What you can and cannot do
 
@@ -54,6 +62,8 @@ retry-list path and the commit you start from.
      misread a field, deleted something it should have filled, chose a wrong option, mislabelled an error, got stuck on
      a page shape that other employers on the same system also use). Only these may be fixed.
    - **App bug, one-off / unclear**: a quirk of one page, or not enough evidence. Report it with your best reading; no code.
+   - **Broken for good** is not a group of its own: every job in "Posting or site problem", "App bug, one-off /
+     unclear", and any repeatable bug you did not fix tonight (not picked, or not approved) goes on the remove list.
 4. **Pick at most 2 fixes**, the ones that affect the most jobs (now and likely later). Fix them **one at a time**, and
    finish one completely (committed) before starting the next. If your budget is clearly running low, stop starting
    new work and finish the report.
@@ -80,7 +90,10 @@ retry-list path and the commit you start from.
    - Add the ids of the jobs that failed because of this bug (and only those) to the retry list file, one per line.
      After the wrapper pushes, the app is rebuilt; once Ahmad reopens it, those jobs get a fresh try (jobs the app had
      removed are put back in the list). Never list a job whose flagClass is `applied`.
-6. **Finish the report** and make sure `git status` shows no uncommitted changes in `src/` or `scripts/` (anything
+6. **Write the remove list**: the ids of every job that is broken for good (see step 3), one per line, at the remove
+   list path. Never list a job in "Needs you", a job on the retry list, or a job whose flagClass is `applied`. The
+   wrapper hides these jobs in the app (they stay under Hidden, so nothing is lost).
+7. **Finish the report** and make sure `git status` shows no uncommitted changes in `src/` or `scripts/` (anything
    left uncommitted is thrown away by the wrapper).
 
 ## Report format (markdown, at the report path)
@@ -92,5 +105,6 @@ Then:
 - `## Fixed tonight`: each fix: commit subject, the bug in one or two sentences, which jobs it affected.
 - `## Diagnosed, not fixed`: bug, best reading of the cause, why it was not fixed (one-off, too big, not approved).
 - `## Posting or site problems`: one line each.
+- `## Removed`: one line per job on the remove list (company, title, why).
 
 Keep it short and concrete. No tables of every step. Ahmad reads this on his phone.

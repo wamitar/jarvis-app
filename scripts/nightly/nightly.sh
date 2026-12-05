@@ -66,14 +66,15 @@ fi
 
 REPORT="$OUT/report.md"
 RETRY="$OUT/retry.txt"
+REMOVE="$OUT/remove.txt"
 EVID="$OUT/evidence.json"
-[ "$DRY" = 0 ] && rm -f "$REPORT" "$RETRY" "$OUT/unfinished.patch"
 NOMARK=0
 CLAUDE_STATUS="not run"
 REJECT=""
 PUSHED_SUBJECTS=""
 RETRY_NOTE="none"
 REBUILD_NOTE="not requested"
+REMOVE_NOTE="none"
 LOCAL_NOTE=""
 SCHED_STARTED=""
 SIG=0
@@ -148,6 +149,8 @@ if [ "$DRY" = 0 ] && [ "$FORCE" = 0 ] && [ -f "$N/last-reviewed" ] && [ "$(cat "
   log "This run was already reviewed; exiting"
   exit 0
 fi
+# Clear last time's files only now: a later slot that exits above must not wipe a report already written tonight.
+[ "$DRY" = 0 ] && rm -f "$REPORT" "$RETRY" "$REMOVE" "$OUT/unfinished.patch"
 if [ "$TARGETS" = "0" ]; then simple_exit "Nothing was tried tonight." reviewed; fi
 
 # Run a command in its own process group, stdin from $3, output to $2, wall-clock cap $1 seconds.
@@ -339,6 +342,7 @@ PROMPT="$(cat "$REPO/scripts/nightly/PROMPT.md")
 Evidence file: $EVID
 Report path: $REPORT
 Retry list path: $RETRY
+Remove list path: $REMOVE
 Start commit: $START
 Today's date: $DAY
 "
@@ -599,6 +603,56 @@ if [ "$PUSHED" = 1 ]; then
   REBUILD_NOTE="queued (the rebuild agent installs it when the app is closed)"
 fi
 
+# ---- 7b. remove the jobs the night lead judged broken for good (whether or not a fix shipped) ----
+remove_py() {
+  python3 -I - "$@" <<'PY'
+import sys, re, json, sqlite3, datetime
+db, src, evid, keepf = sys.argv[1:5]
+ev = {j['jobId']: j for j in json.load(open(evid))['failed']}
+keep = set()
+try: keep = {l.strip() for l in open(keepf, errors='replace') if l.strip()}
+except Exception: pass
+ids, dropped = [], 0
+for line in open(src, errors='replace'):
+    s = line.strip()
+    if not s: continue
+    if len(s) > 300 or re.search(r'[\x00-\x1f\x7f]', s) or s not in ev or ev[s].get('flagClass') == 'applied' or s in keep:
+        dropped += 1; print('not removed: %r' % s[:60], file=sys.stderr); continue
+    if s not in ids: ids.append(s)
+ids = ids[:40]
+day = datetime.date.today().isoformat()
+c = sqlite3.connect(db, timeout=30, isolation_level=None)
+c.execute("PRAGMA busy_timeout=30000")
+n = 0
+try:
+    c.execute("BEGIN IMMEDIATE")
+    for i in ids:
+        row = c.execute("SELECT status, notes FROM jobs WHERE id=?", (i,)).fetchone()
+        if not row or row[0] in ('hidden', 'applied', 'interview', 'offer', 'rejected'): continue
+        why = (ev[i].get('reason') or 'could not be applied to')[:160]
+        note = ((row[1] + '\n') if row[1] else '') + 'Removed by the nightly review (%s) %s' % (why, day)
+        c.execute("UPDATE jobs SET status='hidden', notes=? WHERE id=?", (note, i))
+        n += 1
+    c.execute("COMMIT")
+except Exception as ex:
+    try: c.execute("ROLLBACK")
+    except Exception: pass
+    print('failed: %s' % ex); sys.exit(1)
+print('%d broken job(s) removed from the list (kept under Hidden)%s' % (n, ', %d skipped' % dropped if dropped else ''))
+PY
+}
+if [ -s "$REMOVE" ]; then
+  KEEPF=/dev/null; [ "$PUSHED" = 1 ] && [ -s "$RETRY" ] && KEEPF="$RETRY"
+  BK="$N/db-before-remove-$DAY.db"
+  if sqlite3 -cmd ".timeout 30000" "$DB" ".backup '$BK'" >>"$LOG" 2>&1 && [ -s "$BK" ]; then
+    REMOVE_NOTE=$(remove_py "$DB" "$REMOVE" "$EVID" "$KEEPF" 2>>"$LOG") || REMOVE_NOTE="removal failed: $REMOVE_NOTE"
+    ls -1t "$N"/db-before-remove-*.db 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f "$old"; done
+  else
+    REMOVE_NOTE="DB backup failed; nothing removed"
+  fi
+  log "Removals: $REMOVE_NOTE"
+fi
+
 # ---- 8. report ----
 if [ -n "$PUSHED_SUBJECTS" ]; then SUMMARY="Nightly review: $NFAIL application(s) not submitted; $NCOMMITS fix(es) shipped."
 elif [ -n "$REJECT" ]; then SUMMARY="Nightly review: $NFAIL application(s) not submitted; fix rejected ($REJECT)."
@@ -622,6 +676,7 @@ fi
   [ -s "$OUT/unfinished.patch" ] && echo "- Unfinished work saved to $OUT/unfinished.patch (not applied)"
   [ -n "$LOCAL_NOTE" ] && echo "- $LOCAL_NOTE"
   echo "- Retries: $RETRY_NOTE"
+  echo "- Removed: $REMOVE_NOTE"
   echo "- Rebuild: $REBUILD_NOTE"
 } >> "$REPORT"
 mark_reviewed
