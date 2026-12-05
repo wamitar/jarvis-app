@@ -1104,6 +1104,27 @@ async function dismissCookies(p: Page): Promise<boolean> {
     const b = p.locator('button, [role="button"], a').locator('visible=true').filter({ hasText: re }).first()
     if (await b.isVisible().catch(() => false)) { await b.click({ timeout: 2500 }).catch(() => {}); await p.waitForTimeout(500); return true }
   }
+  // Texas Instruments' site-wide dialog ("TI websites use cookies...") offers "Manage preferences" and "Agree and proceed". Only click it
+  // when a nearby ancestor (at most 4 levels, no form or input inside) is a short block that mentions cookies and also offers a
+  // "Manage preferences/settings/cookies" button. This is a heuristic, not a guarantee, but it avoids terms/legal steps.
+  const proceed = p.locator('button, [role="button"], a').locator('visible=true').filter({ hasText: /^\s*agree and proceed\s*$/i }).first()
+  if (await proceed.isVisible().catch(() => false)) {
+    const isCookieDialog = await proceed.evaluate((el: Element) => {
+      let n: Element | null = el
+      for (let i = 0; i < 4 && n; i++, n = n.parentElement) {
+        const tag = n.tagName.toLowerCase()
+        if (tag === 'body' || tag === 'main') return false
+        if (n.querySelector('form, input, textarea, select')) return false
+        const text = (n as HTMLElement).innerText || ''
+        if (text.length >= 800 || !/cookies?|tracking technolog/i.test(text)) continue
+        const hasManage = Array.from(n.querySelectorAll('button, [role="button"], a')).some(
+          (c) => /^\s*manage (my )?(preferences|settings|cookies)\s*$/i.test(((c as HTMLElement).innerText || '').trim()))
+        if (hasManage) return true
+      }
+      return false
+    }).catch(() => false)
+    if (isCookieDialog) { await proceed.click({ timeout: 2500 }).catch(() => {}); await p.waitForTimeout(500); return true }
+  }
   return false
 }
 /**
