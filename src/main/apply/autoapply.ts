@@ -49,7 +49,7 @@ const isCodeScreen = (labels: string[]): boolean => labels.length <= 4 || labels
 const VERIFY_EMAIL = /verify your (email|account)|verification (code|link|email)|check your (email|inbox)|enter the (code|one-time)|we sent (you )?(a|an) (code|email)/i
 // (Greenhouse's embedded form keeps its busy and done captions inside the button: "Submit your application Please wait... Done".)
 const SUBMIT_TEXT = /^\s*(submit( (my |your )?application)?(\s+please\s+wait\W*(\s+done)?)?|send application|complete application|finish( application)?|apply)\s*$/i
-const NEXT_TEXT = /^\s*(next|continue|save (and|&) continue|save and next|proceed)\s*$/i
+const NEXT_TEXT = /^\s*(next|continue|save (and|&) continue|save and next|proceed|continue to (the |your )?application)\s*$/i
 
 class Skipped extends Error {}
 // skipCurrent() rejects the running job's race; the token lets a drive() left running in the background see it was skipped.

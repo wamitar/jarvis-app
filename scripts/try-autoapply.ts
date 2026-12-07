@@ -36,6 +36,8 @@ const pages: Record<string, (u: URL) => string> = {
   // Greenhouse: the first Submit answers "There was an error processing your application", the second is accepted (always rejected for the other host).
   'ghretry.test': () => form('', "window.n = (window.n || 0) + 1; if (window.n < 2) msg.textContent = 'There was an error processing your application. Please try again.'; else document.body.innerHTML = '<h1>Thank you for applying!</h1>'"),
   'gherror.test': () => form('', "msg.textContent = 'There was an error processing your application. Please try again.'"),
+  // Symphony Talent: the first page's only button is "Continue to the Application", which leads on to the real form.
+  'cta.test': u => u.searchParams.get('s') === '2' ? form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'") : `<h1>Job</h1><label for="a">First name</label><input id="a" name="first" value="Test"><label for="b">Last name</label><input id="b" name="last" value="User"><label><input type="checkbox" required> I agree to the terms</label><button onclick="location.href='https://cta.test/?s=2'">Continue to the Application</button>`,
   'endless.test': u => { const n = Number(u.searchParams.get('n') || 1); return `<h1>Step ${n}</h1>${Array.from({ length: n + 1 }, (_, i) => `<label for="f${i}">Field ${i}</label><input id="f${i}" value="x">`).join('')}<button onclick="location.href='https://endless.test/?n=${n + 1}'">Next</button>` }
 }
 const profileDir = mkdtempSync(join(tmpdir(), 'ih-auto-'))
@@ -52,7 +54,7 @@ const deps = {
 }
 const t0 = Date.now()
 const sum = await runAutoApply(Object.keys(pages), deps)
-const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'endless.test': /longer than/ }
+const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'endless.test': /longer than/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 console.log(`summary ${JSON.stringify(sum)} in ${Math.round((Date.now() - t0) / 1000)}s`)
