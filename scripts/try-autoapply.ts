@@ -18,6 +18,8 @@ const securityStep = (ok: string): string => `const b = document.querySelector('
     document.querySelectorAll('[id^=security-input-]').forEach(x => x.addEventListener('input', () => { b.disabled = [...document.querySelectorAll('[id^=security-input-]')].some(y => !y.value) })); return }
   const code = [...document.querySelectorAll('[id^=security-input-]')].map(x => x.value).join('');
   if (${ok}.test(code)) document.body.innerHTML = '<h1>Thank you for applying!</h1>'; else document.getElementById('email-verification-error').textContent = 'The security code is invalid.'`
+const tiles = (edit: string): string => `<h1>Apply</h1><ul><li class="apply-flow-profile-item-tile">Intern, Example Co</li><li id="bad" class="apply-flow-profile-item-tile apply-flow-profile-item-tile--invalid" data-profile-item-invalid="true" aria-label="Unnamed Major">Unnamed Major, Fields to fix: 1 ${edit}</li></ul><div id="edit"></div><button>Add Education</button><button>Back</button><button onclick="if (!document.querySelector('[data-profile-item-invalid]')) location.href = '?s=2'">Next</button>
+  <script>function save() { const t = document.getElementById('bad'); t.className = 'apply-flow-profile-item-tile'; t.removeAttribute('data-profile-item-invalid'); t.textContent = 'Test Major'; document.getElementById('edit').innerHTML = '' }</script>`
 let codeCalls = 0
 mailHooks.connected = () => true
 mailHooks.find = async () => ({ code: String(10000000 + ++codeCalls), from: 'Greenhouse <no-reply@us.greenhouse-mail.io>', subject: 'Security code', at: Date.now() })
@@ -38,6 +40,10 @@ const pages: Record<string, (u: URL) => string> = {
   'gherror.test': () => form('', "msg.textContent = 'There was an error processing your application. Please try again.'"),
   // Symphony Talent: the first page's only button is "Continue to the Application", which leads on to the real form.
   'cta.test': u => u.searchParams.get('s') === '2' ? form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'") : `<h1>Job</h1><label for="a">First name</label><input id="a" name="first" value="Test"><label for="b">Last name</label><input id="b" name="last" value="User"><label><input type="checkbox" required> I agree to the terms</label><button onclick="location.href='https://cta.test/?s=2'">Continue to the Application</button>`,
+  // Oracle Recruiting Cloud step with only imported experience/education tiles and Next (no boxes): the incomplete
+  // tile is opened and saved, then Next leads on. With no way to open it (the second host), it is a required field left empty.
+  'tiles.oraclecloud.com': u => u.searchParams.get('s') === '2' ? form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'") : tiles(`<button class="apply-flow-profile-item-tile__edit-item-icon" onclick="document.getElementById('edit').innerHTML = '<label for=s>School</label><input id=s value=Test><label for=m>Major</label><input id=m value=Test><div class=profile-item-footer><button onclick=save()>Save</button></div>'">Edit</button>`),
+  'badtiles.oraclecloud.com': () => tiles(''),
   'endless.test': u => { const n = Number(u.searchParams.get('n') || 1); return `<h1>Step ${n}</h1>${Array.from({ length: n + 1 }, (_, i) => `<label for="f${i}">Field ${i}</label><input id="f${i}" value="x">`).join('')}<button onclick="location.href='https://endless.test/?n=${n + 1}'">Next</button>` }
 }
 const profileDir = mkdtempSync(join(tmpdir(), 'ih-auto-'))
@@ -54,7 +60,7 @@ const deps = {
 }
 const t0 = Date.now()
 const sum = await runAutoApply(Object.keys(pages), deps)
-const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'endless.test': /longer than/ }
+const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 console.log(`summary ${JSON.stringify(sum)} in ${Math.round((Date.now() - t0) / 1000)}s`)

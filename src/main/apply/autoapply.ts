@@ -486,6 +486,12 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     const nonFile = fields.filter(x => x.f.kind !== 'file').length
     let formPage = nonFile >= 2
     if (!formPage && nonFile === 1 && fields.some(x => x.f.kind === 'file')) for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: NEXT_TEXT }).count().catch(() => 0)) > 0) formPage = true
+    // Oracle Cloud's experience/education step can be only summary tiles and Next, with no boxes at all: still a form
+    // page (filling it opens and repairs the tiles marked incomplete).
+    const tilesPage = !formPage && /\.oraclecloud\.com$/i.test(host) &&
+      (await p.locator('[class*="apply-flow-profile-item-tile"], .beautiful-timeline-item').locator('visible=true').count().catch(() => 0)) > 0 &&
+      (await p.locator('button, [role="button"]').locator('visible=true').filter({ hasText: NEXT_TEXT }).count().catch(() => 0)) > 0
+    if (tilesPage) formPage = true
     if (!formPage) {
       // Email-first sign-in (Amazon and others): one box for the email and Continue; the password comes on the next page.
       const one = fields.find(x => x.f.kind === 'text')
@@ -536,6 +542,8 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     }
     // Multi-page forms move on with Next; single-page forms end with Submit.
     if (await pressByText(p, NEXT_TEXT).catch(() => false)) { await p.waitForTimeout(3000); continue }
+    // A tiles-only step never ends the application: if Next cannot be pressed yet, look again (the stuck check ends it).
+    if (tilesPage) { await p.waitForTimeout(2500); continue }
     await submitFinal(p, false, deadline, job)
     return
   }
