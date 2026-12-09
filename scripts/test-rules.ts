@@ -57,6 +57,10 @@ check('ordinary progress note', n('Signed in. The next pages are filled as they 
 // Job-page buttons that open the application (and ones that must not count).
 for (const t of ['Apply', 'Apply now', "I'm interested", 'Apply for this job', 'Start application', 'Apply to this position']) check(`apply button: ${t}`, _rules.APPLY_TEXT.test(t), true)
 for (const t of ['Applying tips', 'Submit application', 'Refer a friend', 'Apply filters']) check(`not an apply button: ${t}`, _rules.APPLY_TEXT.test(t), false)
+for (const re of ['APPLY_TEXT', 'APPLY_STRICT'] as const) {
+  for (const t of ['Apply Now at gdots.com', 'Apply Now at\ngdots.com', 'Apply Now atgdots.com', '  apply now at  careers.example.co.uk ']) check(`${re} apply button: ${JSON.stringify(t)}`, _rules[re].test(t), true)
+  for (const t of ['Apply now at Google', 'Apply at our booth', 'Apply now at linkedin.com', 'Apply now at\nwww.linkedin.com', 'Apply now at indeed.com', 'Apply now at ca.indeed.com', 'Apply now at glassdoor.com']) check(`${re} not an apply button: ${JSON.stringify(t)}`, _rules[re].test(t), false)
+}
 
 // LinkedIn alert jobs found on the employer's site: job boards are refused; title and company must match.
 for (const u of ['https://www.ziprecruiter.com/c/x/Job/y', 'https://ca.indeed.com/viewjob?jk=1', 'https://www.linkedin.com/jobs/view/1/', 'https://www.workopolis.com/jobsearch/viewjob/x', 'https://ca.jooble.org/jdp/1', 'https://aecom.jobs/mississauga-on/engineering-intern-airport-projects/69169361F4434697BA06B11FF676506E/job/']) check(`job board refused: ${new URL(u).hostname}`, isCopySite(u), true)
