@@ -35,9 +35,9 @@ const limitText = (): string => { const s = Math.round(LIMIT_MS / 1000); return 
 const CONFIRMED = /thank you for (applying|your (job )?application|submitting)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|complete)|successfully (submitted|applied)|we('ve| have) received your application|you('ve| have) (successfully )?applied|your application is (complete|on its way)/i
 // A posting taken down. Workday shows its "doesn't exist" page only after loading, so this is checked on every look.
 const CLOSED = /job (is )?no longer (available|open|accepting)|no longer accepting (applications|applicants|candidates)|position has been filled|this job (posting )?(has )?(closed|expired)|page (you|you're|you are) looking for (doesn't|does not|no longer|can't|cannot)|page (you|you're|you are) looking for/i
-/** The button on a job page that opens its application form. */
-const APPLY_TEXT = /^\s*(apply( now| online| here)?|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application|apply with (your )?(resume|cv|email))\s*$/i
-const APPLY_STRICT = /^\s*(apply now|apply online|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application)\s*$/i
+/** The button on a job page that opens its application form (also "Apply Now at gdots.com", but not naming LinkedIn, Indeed or Glassdoor). */
+const APPLY_TEXT = /^\s*(apply( now| online| here)?|apply\s+now\s+at\s*(?!(?:[a-z0-9-]+\.)*(?:linkedin|indeed|glassdoor)\.)(?:[a-z0-9-]+\.)+[a-z]{2,}|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application|apply with (your )?(resume|cv|email))\s*$/i
+const APPLY_STRICT = /^\s*(apply now|apply\s+now\s+at\s*(?!(?:[a-z0-9-]+\.)*(?:linkedin|indeed|glassdoor)\.)(?:[a-z0-9-]+\.)+[a-z]{2,}|apply online|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application)\s*$/i
 /** The site paused sign-in or code requests after too many tries: the flag's text, or ''. */
 const lockedOut = (text: string): string => {
   if (!/too many (attempts|tries|verification|code requests)|maximum number of (sign-in |verification )?attempts/i.test(text)) return ''
@@ -648,4 +648,4 @@ export async function runAutoApply(jobIds: string[], deps: AutoApplyDeps): Promi
   finally { end() }
   return { applied, flagged, left: jobIds.length - done }
 }
-export const _rules = { blockingNote, APPLY_TEXT, isCodeScreen, lockedOut }
+export const _rules = { blockingNote, APPLY_TEXT, APPLY_STRICT, isCodeScreen, lockedOut }
