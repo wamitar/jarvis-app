@@ -71,6 +71,23 @@ const job = { id: 't', source: 'manual', company: 'Acme Aerospace', title: 'Desi
   region: 'usa', fetchedAt: '', score: null, reasons: [], missing: [], status: 'saved', notes: '', appliedAt: null, hasTailored: false } as Job
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
+
+// Offline: "Choose not to ..." is a real answer; "Choose", "Choose one" and the like are placeholders.
+const cp = await browser.newPage()
+const shownValues = ['Choose not to disclose', 'Choose not to identify', 'Choose', 'Choose one', 'Choose an option', 'Choose...']
+await cp.setContent(shownValues.map((v, i) => `<label for="b${i}">Button ${i} *</label><button id="b${i}" aria-haspopup="listbox">${v}</button>
+  <label for="s${i}">Select ${i} *</label><select id="s${i}"><option value="v" selected>${v}</option></select>`).join('') +
+  '<label for="e">Empty *</label><select id="e"><option value="">Choose not to disclose</option></select>')
+const got = Object.fromEntries((await _test.collectAll(cp)).map(x => [x.f.label.replace(/\s*\*$/, ''), x.f]))
+shownValues.forEach((v, i) => {
+  const real = v.startsWith('Choose not'), want = real ? v : ''
+  const b = got[`Button ${i}`], s = got[`Select ${i}`]
+  if (b?.value !== want || s?.value !== want || s?.options.includes(v) !== real) throw new Error(`placeholder check failed for "${v}": button "${b?.value}", select "${s?.value}", options ${s?.options}`)
+})
+if (got.Empty?.value !== '') throw new Error('a select with an empty value must stay unanswered')
+console.log('OK: "Choose not ..." counts as an answer')
+await cp.close()
+
 const p = await browser.newPage()
 await p.route('**/*', r => r.fulfill({ contentType: 'text/html', body: html }))
 await p.goto(URL_)

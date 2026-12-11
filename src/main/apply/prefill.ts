@@ -366,9 +366,9 @@ function collectFields(startIdx: number): Field[] {
       const s = el as HTMLSelectElement
       const opts = Array.from(s.options).map(o => o.text.trim())
       const cur = s.selectedIndex >= 0 ? opts[s.selectedIndex] : ''
-      const placeholder = !cur || /^(select|choose|please|--|none selected)/i.test(cur) || s.value === ''
+      const placeholder = !cur || /^(select|choose(?! not\b)|please|--|none selected)/i.test(cur) || s.value === ''
       push({ kind: 'select', inputType: 'select', label: l.text, question: '', section, name, required, value: placeholder ? '' : cur,
-        options: opts.filter(o => o && !/^(select|choose|please select|--)/i.test(o)), maxLength: 0, multi: false }, [el])
+        options: opts.filter(o => o && !/^(select|choose(?! not\b)|please select|--)/i.test(o)), maxLength: 0, multi: false }, [el])
       continue
     }
     // A small group around this box (e.g. "From" around month + year) tells which value it is.
@@ -437,7 +437,7 @@ function collectFields(startIdx: number): Field[] {
       : legend && clean(legend.textContent) ? { text: clean(legend.textContent), star: /[*✱∗]/.test(legend.textContent || '') }
       : own.text && !own.text.includes(cur) && !placeholderOnly(own.text) ? own : textBefore(el, new Set([el]))
     push({ kind: 'dropdown', inputType: 'dropdown', label: l.text, question: '', section: sectionOf(el), name: el.getAttribute('id') || '',
-      required: el.getAttribute('aria-required') === 'true' || l.star, value: /^select one$|^select$|^choose/i.test(cur) ? '' : cur, options: [], maxLength: 0, multi: false }, [el])
+      required: el.getAttribute('aria-required') === 'true' || l.star, value: /^select one$|^select$|^choose(?! not\b)/i.test(cur) ? '' : cur, options: [], maxLength: 0, multi: false }, [el])
   }
   // "Select all that apply" chip groups (Eightfold's Suggested skills): a row of tags, each a short text plus an icon-only
   // "+" button. Read as one multi-choice question whose options are the chip texts.
