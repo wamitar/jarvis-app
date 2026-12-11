@@ -528,7 +528,16 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       // only the unmistakable job-page wordings ("Apply now", "I'm interested") count.
       const formHere = fields.some(x => !/search|keyword/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))
       if (await pressByText(p, formHere ? APPLY_STRICT : APPLY_TEXT, true).catch(() => false)) { setPage('Job page'); await p.waitForTimeout(3000); continue }
-      if (same >= 2) throw new Flag('no application form found')
+      if (same >= 2) {
+        // A sign-in dialog offering only other accounts (Microsoft's careers site): the job is fine, the person must sign in.
+        const providers = new Set<string>()
+        for (const f of p.frames()) for (const t of await f.locator('button, a, [role="button"], [role="link"]').locator('visible=true').allInnerTexts().catch((): string[] => [])) {
+          const m = /^\s*(?:sign\s*in|log\s*in|continue)\s+(?:using|with)\s+(microsoft|linkedin|google|facebook|apple)\s*$/i.exec(t)
+          if (m) providers.add(m[1].toLowerCase())
+        }
+        if (providers.size >= 2) throw new Flag("account step needs you (this site only offers sign-in through another account: sign in yourself in the app's browser)")
+        throw new Flag('no application form found')
+      }
       await p.waitForTimeout(2500)
       continue
     }
