@@ -33,8 +33,8 @@ export const usAllowed = (company: string, location: string): boolean => KNOWN.h
 // Big employers that post one pooled internship for all teams, with a description too general to mention mechanical work.
 const POOLED = /\b(product design|hardware|manufacturing design)\b.*\bundergrad/i
 
-// ---- Work-term length. The candidate only wants terms of TERM.min to TERM.max months (Profile › Term length).
-export const TERM = { min: 4, max: 8 }
+// ---- Work-term length. The candidate only wants summer terms of TERM.min to TERM.max months (Profile › Term length).
+export const TERM = { min: 4, max: 4 }
 /** Shortest internship that is always kept: a 12-week summer term. */
 const SUMMER_WEEKS = 12
 /** Reads a range like "4-8 months" or "8 to 12 months" from the profile; leaves the default when it cannot. */
@@ -69,19 +69,41 @@ export function durations(text: string, needContext = true): [number, number][] 
   }
   return out
 }
-/** Why a posting's term length rules it out, or '' when it fits or says nothing about length. */
+// ---- Season. The candidate only wants summer terms (May to August), never winter, spring or fall ones.
+const OFF_WORD = /\b(winter|spring|fall|autumn)\b/i
+const OFF_MONTH = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
+// A season or start month stated as the term in the description (not "fall protection" or "Spring Boot").
+const OFF_TERM = new RegExp([
+  `\\b(winter|spring|fall|autumn)\\s*(?:/\\s*\\w+\\s*)?(?:'?\\d{2}\\b|20\\d\\d|term|semester|session|co-?op|intern|work term|placement|start|cohort|program)`,
+  `\\b20\\d\\d\\s+(winter|spring|fall|autumn)\\b`,
+  `\\b(begin|begins|beginning|start|starts|starting|commenc\\w*)\\s+(?:on\\s+|in\\s+)?(?:early\\s+|mid\\s*-?\\s*|late\\s+)?(${OFF_MONTH})\\b`,
+  `\\b(${OFF_MONTH})\\.?\\s*(?:20\\d\\d\\s*)?(?:-|–|—|to|through|until)\\s*(?:apr(?:il)?|dec(?:ember)?|aug(?:ust)?|jun(?:e)?|may)\\b`
+].join('|'), 'i')
+const SUMMER_TERM = /\bsummer\b|\b(begin|begins|beginning|start|starts|starting|commenc\w*)\s+(?:on\s+|in\s+)?(?:early\s+|mid\s*-?\s*|late\s+)?(may|june)\b|\b(may|june)\.?\s*(?:20\d\d\s*)?(?:-|–|—|to|through|until)\s*(?:aug(?:ust)?|sept?(?:ember)?)\b/i
+/** Why a posting's season rules it out (a winter, spring or fall term with no summer option), or ''. */
+export function seasonProblem(title: string, description: string): string {
+  if (/\bsummer\b/i.test(title)) return ''
+  const m = title.match(OFF_WORD)
+  if (m) return `${m[1].toLowerCase()} term, not summer`
+  const d = (description || '').match(OFF_TERM)
+  if (d && !SUMMER_TERM.test(description)) return `${d[0].replace(/\s+/g, ' ').trim()}: not a summer term`
+  return ''
+}
+
+/** Why a posting's season or term length rules it out, or '' when it fits or says nothing about either. */
 export function termProblem(title: string, description: string, company = ''): string {
-  // F1 teams hire year-long placements, so the candidate's 12-month term is wanted there.
-  const f1 = MOTORSPORT.has(company)
+  void company
+  const season = seasonProblem(title, description)
+  if (season) return season
   // PEY (Professional Experience Year) is a 12 to 16 month placement.
-  if (!f1 && /\bPEY\b|professional experience year/i.test(title)) return 'PEY placement (12 to 16 months)'
+  if (/\bPEY\b|professional experience year/i.test(title)) return 'PEY placement (12 to 16 months)'
   // UK placement years (sandwich year, year in industry) run about 12 months.
-  if (!f1 && /placement year|year[- ]in[- ]industry|industrial placement|sandwich (year|placement)|year[- ]long placement/i.test(title)) return 'UK placement year (about 12 months)'
+  if (/placement year|year[- ]in[- ]industry|industrial placement|sandwich (year|placement)|year[- ]long placement/i.test(title)) return 'UK placement year (about 12 months)'
   const stated = [...durations(title, false), ...durations(description)]
   if (!stated.length) return ''
   // A posting fits when any length it offers overlaps the wanted range (16 weeks counts as 4 months).
   // A 12-week summer internship is always wanted too, whatever the range says.
-  const min = Math.min(TERM.min, SUMMER_WEEKS / 4.33), max = f1 ? Math.max(TERM.max, 13) : TERM.max
+  const min = Math.min(TERM.min, SUMMER_WEEKS / 4.33), max = TERM.max
   if (stated.some(([lo, hi]) => hi >= min - 0.05 && lo <= max + 0.35)) return ''
   const shown = stated[0][0] === stated[0][1] ? `${stated[0][0]}` : `${stated[0][0]} to ${stated[0][1]}`
   return `${shown}-month term, outside 12 weeks to ${max} months`
