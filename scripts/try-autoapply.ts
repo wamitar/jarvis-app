@@ -29,6 +29,8 @@ const pages: Record<string, (u: URL) => string> = {
   'required.test': () => form('<label for="c">Social Insurance Number *</label><input id="c" name="sin" required aria-required="true">', ''),
   'error.test': () => form('', "msg.textContent = 'Something went wrong. Please try again.'"),
   'noform.test': () => '<h1>About us</h1><p>Nothing to apply to here.</p>',
+  // Eightfold (Microsoft careers): a sign-in dialog with only other-account buttons and no boxes.
+  'sso.test': () => `<h1>Job</h1><div role="dialog"><h2>Sign in</h2>${['Microsoft', 'LinkedIn', 'Google', 'Facebook'].map(x => `<button>Sign in using ${x}</button>`).join('')}<a href="#">Create an account</a></div>`,
   // Greenhouse's emailed security code after Submit: 8 one-character boxes, Submit disabled until all are filled.
   'code.test': () => form('', securityStep('/^\\d{8}$/')),
   'badcode.test': () => form('', securityStep('/^never$/')),
@@ -60,7 +62,7 @@ const deps = {
 }
 const t0 = Date.now()
 const sum = await runAutoApply(Object.keys(pages), deps)
-const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/ }
+const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'sso.test': /^flagged: account step needs you \(.*sign-in through another account/,'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 console.log(`summary ${JSON.stringify(sum)} in ${Math.round((Date.now() - t0) / 1000)}s`)
