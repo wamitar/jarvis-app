@@ -536,6 +536,8 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
           if (m) providers.add(m[1].toLowerCase())
         }
         if (providers.size >= 2) throw new Flag("account step needs you (this site only offers sign-in through another account: sign in yourself in the app's browser)")
+        // "There is already an account with the email X" (Taleo): the app lacks the password, so the person signs in. Never press Sign In or reset.
+        if (/already an account with (the|this) e-?mail|account (already )?exists (with|for) (the|this) e-?mail/i.test(text)) throw new Flag("account step needs you (an account with this email already exists here and the app does not have its password: sign in yourself in the app's browser)")
         throw new Flag('no application form found')
       }
       await p.waitForTimeout(2500)
