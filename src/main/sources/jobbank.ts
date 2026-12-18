@@ -1,13 +1,16 @@
-// Job Bank Canada (Government of Canada) public Atom search feed, limited to Ontario.
+// Job Bank Canada (Government of Canada) public Atom search feed, limited to Ontario (or all of Canada by the profile's home region).
 import type { RawJob } from '../../shared/types'
 import { UA, htmlToText, decodeEntities } from './util'
-
-const SEARCHES = ['mechanical engineering intern', 'mechanical engineering co-op', 'mechanical engineering student', 'engineering intern', 'engineering co-op student']
+import { searchTerms } from '../../shared/fields'
+import { activeRules } from '../filter'
 
 export async function fetchJobBank(): Promise<RawJob[]> {
+  const { field, keywords, home } = activeRules()
+  // Job Bank lists mostly lesser-known Canadian employers, so a profile that wants large employers only skips it.
+  if (home === 'none') return []
   const seen = new Map<string, RawJob>()
-  for (const q of SEARCHES) {
-    const url = `https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?searchstring=${encodeURIComponent(q)}&fprov=ON&sort=D`
+  for (const q of searchTerms(field || 'other', keywords).jobbank) {
+    const url = `https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?searchstring=${encodeURIComponent(q)}${home === 'ontario' ? '&fprov=ON' : ''}&sort=D`
     const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(25_000) })
     if (!r.ok) throw new Error(`${r.status} from jobbank.gc.ca`)
     const xml = await r.text()
@@ -21,7 +24,7 @@ export async function fetchJobBank(): Promise<RawJob[]> {
       const loc = field('Location').replace(/\s*\((\w\w)\)/, ', $1').trim()
       seen.set(postId, {
         id: `jobbank:jobbank:${postId}`, source: 'jobbank', company: field('Employer') || 'Unknown employer', title,
-        location: loc ? `${loc}, Canada` : 'Ontario, Canada', url: link, applyUrl: link, description: '',
+        location: loc ? `${loc}, Canada` : home === 'ontario' ? 'Ontario, Canada' : 'Canada', url: link, applyUrl: link, description: '',
         postedAt: entry.match(/<updated>([^<]+)</)?.[1] || null, big: false
       })
     }

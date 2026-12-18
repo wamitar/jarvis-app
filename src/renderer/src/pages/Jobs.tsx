@@ -4,7 +4,7 @@ import { AnswerQuestions } from '../components/AnswerQuestions'
 import { GuessNotes } from '../components/GuessNotes'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { diffWordsWithSpace } from 'diff'
-import type { AppState } from '../../../shared/api'
+import type { AiStatus, AppState } from '../../../shared/api'
 import type { AutoApplyResult, Job, JobStatus, PrefillResult, Resume, Tailored } from '../../../shared/types'
 import { resumeToText } from '../../../shared/types'
 import { FLAG_TAG_LABEL, flagTag } from '../../../shared/flags'
@@ -13,8 +13,10 @@ import { errText, type PageId, type Toast } from '../App'
 import { STATUS_LABEL } from '../labels'
 import { Menu, MenuItem } from '../components/Menu'
 import { More } from '../components/Section'
-import { BLOCKED } from './SettingsPage'
+import type { FieldId } from '../../../shared/fields'
+import { blockedLinks } from './SettingsPage'
 
+import { SetupCard, setupMissing, SETUP_REASON, NO_AI_HELP } from '../components/SetupCard'
 const SITE_LABEL: Record<string, string> = { workday: 'Workday', successfactors: 'SuccessFactors', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', linkedin: 'LinkedIn alert' }
 const siteOf = (j: Job): string => (SITE_LABEL[j.source] ? j.source : 'other')
 const REGION_LABEL: Record<string, string> = { ontario: 'Ontario', canada: 'Canada', usa: 'USA', uk: 'UK', other: 'Other' }
@@ -31,9 +33,11 @@ const writeHideFlagged = (on: boolean): void => { try { localStorage.setItem(HID
 /** Newest first: the posting date when the source gives one, otherwise when the app found it. */
 const newest = (a: Job, b: Job): number => (b.postedAt || b.fetchedAt || '').localeCompare(a.postedAt || a.fetchedAt || '')
 
-interface Props { state: AppState; jobs: Job[]; selected: string | null; setSelected: (id: string | null) => void; reload: () => Promise<void>; notify: Toast; busy: boolean; go: (p: PageId) => void }
+interface Props { aiInfo: AiStatus | null; state: AppState; jobs: Job[]; selected: string | null; setSelected: (id: string | null) => void; reload: () => Promise<void>; notify: Toast; busy: boolean; go: (p: PageId) => void }
 
-export function JobsPage({ state, jobs, selected, setSelected, reload, notify, busy, go }: Props) {
+export function JobsPage({ aiInfo, state, jobs, selected, setSelected, reload, notify, busy, go }: Props) {
+  const needsSetup = setupMissing(state.profile)
+  const noAi = !!aiInfo && !aiInfo.claude && !aiInfo.codex
   const [q, setQ] = useState('')
   const [region, setRegion] = useState('all')
   const [site, setSite] = useState('all')
@@ -110,16 +114,18 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
         <div className="head" style={{ marginBottom: 8 }}>
           <div><h1>Jobs</h1><p className="muted small">{state.lastRefresh ? `Last refreshed ${new Date(state.lastRefresh).toLocaleString()}` : 'Not refreshed yet'}</p></div>
           <div className="rowx">
-            <button className="btn primary" onClick={() => refresh()} disabled={busy}>{busy && <span className="spin" />}{busy ? 'Working…' : 'Get jobs'}</button>
+            <button className="btn primary" onClick={() => refresh()} disabled={busy || needsSetup} title={needsSetup ? SETUP_REASON : undefined}>{busy && <span className="spin" />}{busy ? 'Working…' : 'Get jobs'}</button>
             <Menu label="More">
               <MenuItem onClick={() => setAdding(a => !a)}>Add a job by link</MenuItem>
-              {!noScores && <MenuItem onClick={score} disabled={busy || !unscored || !state.hasResume} title={state.hasResume ? `About ${Math.ceil(unscored / 15)} ${ai()} calls` : 'Add your resume first'}>
+              {!noScores && <MenuItem onClick={score} disabled={busy || needsSetup || noAi || !unscored || !state.hasResume} title={needsSetup ? SETUP_REASON : noAi ? NO_AI_HELP : state.hasResume ? `About ${Math.ceil(unscored / 15)} ${ai()} calls` : 'Add your resume first'}>
                 {unscored ? `Score jobs (${unscored} unscored)` : 'Score jobs (all scored)'}</MenuItem>}
-              <MenuItem onClick={() => refresh(true)} disabled={busy} title="Gets jobs and also re-reads postings turned down in the last two weeks, against your current profile and rules. Slower than Get jobs.">Re-check turned-down jobs</MenuItem>
-              <MenuItem onClick={() => setConfirmAuto(true)} disabled={busy || !autoTargets.length || !state.hasResume} title="Tailors, fills and submits every job under the current filters">Auto-apply to {autoTargets.length} {autoTargets.length === 1 ? 'job' : 'jobs'}…</MenuItem>
+              <MenuItem onClick={() => refresh(true)} disabled={busy || needsSetup} title={needsSetup ? SETUP_REASON : "Gets jobs and also re-reads postings turned down in the last two weeks, against your current profile and rules. Slower than Get jobs."}>Re-check turned-down jobs</MenuItem>
+              <MenuItem onClick={() => setConfirmAuto(true)} disabled={busy || needsSetup || noAi || !autoTargets.length || !state.hasResume} title={needsSetup ? SETUP_REASON : noAi ? NO_AI_HELP : 'Tailors, fills and submits every job under the current filters'}>Auto-apply to {autoTargets.length} {autoTargets.length === 1 ? 'job' : 'jobs'}…</MenuItem>
             </Menu>
           </div>
         </div>
+        {needsSetup && <SetupCard state={state} aiInfo={aiInfo} reload={reload} notify={notify} />}
+        {!needsSetup && noAi && <div className="banner warn"><span>{NO_AI_HELP}</span></div>}
         {!state.hasResume && !noScores && <div className="banner info"><span>Add your resume so {ai()} can score how well each job fits you.</span><button className="btn sm" onClick={() => go('resume')}>Add resume</button></div>}
         {summary && <div className="banner good"><span>{summary}</span><button className="btn ghost sm" onClick={() => setSummary(null)}>Dismiss</button></div>}
         {errors.length > 0 && <div className="banner warn"><details><summary>{errors.length} {errors.length === 1 ? 'source' : 'sources'} could not be read this time</summary><ul className="plain small">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul></details><button className="btn ghost sm" onClick={() => setErrors([])}>Dismiss</button></div>}
@@ -137,7 +143,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
             </div>
           </div>
         )}
-        {adding && <AddJob notify={notify} done={async id => { setAdding(false); await reload(); if (id) setSelected(id) }} />}
+        {adding && <AddJob field={state.profile.field} notify={notify} done={async id => { setAdding(false); await reload(); if (id) setSelected(id) }} />}
       </div>
       <div className="split">
         <div className="list">
@@ -186,7 +192,7 @@ export function JobsPage({ state, jobs, selected, setSelected, reload, notify, b
   )
 }
 
-function AddJob({ notify, done }: { notify: Toast; done: (id: string | null) => void }) {
+function AddJob({ field, notify, done }: { field: FieldId | ''; notify: Toast; done: (id: string | null) => void }) {
   const [url, setUrl] = useState(''); const [text, setText] = useState(''); const [busy, setBusy] = useState(false)
   const add = async (): Promise<void> => {
     setBusy(true)
@@ -197,7 +203,7 @@ function AddJob({ notify, done }: { notify: Toast; done: (id: string | null) => 
       <h3>Add a job from anywhere</h3>
       <p className="muted small" style={{ marginBottom: 8 }}>Paste a posting link. If the site blocks the app, also paste the posting text.</p>
       <More summary="Which sites can't be read?">
-        <p className="muted small" style={{ marginBottom: 8 }}>Works for LinkedIn, Indeed or a company site. Meta and Tesla do not allow apps to read their job sites. Browse them yourself and paste the posting link here: {BLOCKED.map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
+        <p className="muted small" style={{ marginBottom: 8 }}>Works for LinkedIn, Indeed or a company site. Meta and Tesla do not allow apps to read their job sites. Browse them yourself and paste the posting link here: {blockedLinks(field).map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
       </More>
       <div className="stack" style={{ marginTop: 8 }}>
         <input placeholder="https://…" value={url} onChange={e => setUrl(e.target.value)} />
@@ -254,7 +260,7 @@ function JobDetail({ job, flag, clearFlag, noScores, state, reload, notify, go }
         <div className="posting">{job.description || 'This posting has no text saved. Open the posting to read it.'}</div>
       </>)}
       {tab === 'resume' && <ResumeTab job={job} state={state} tailored={tailored} setTailored={setTailored} reload={reload} notify={notify} go={go} />}
-      {tab === 'apply' && <ApplyTab job={job} ownPdf={state.resumePdf?.name || ''} tailored={tailored} setStatus={setStatus} notify={notify} goResume={() => setTab('resume')} />}
+      {tab === 'apply' && <ApplyTab needsSetup={setupMissing(state.profile)} job={job} ownPdf={state.resumePdf?.name || ''} tailored={tailored} setStatus={setStatus} notify={notify} goResume={() => setTab('resume')} />}
     </div>
   )
 }
@@ -309,7 +315,7 @@ function ResumeTab({ job, state, tailored, setTailored, reload, notify, go }: { 
 
   const controls = (
     <div className="rowx">
-      <button className={'btn' + (tailored ? '' : ' primary')} onClick={run} disabled={!!busy}>{busy === 'tailor' && <span className="spin" />}{busy === 'tailor' ? `${ai()} is writing… about a minute` : tailored ? 'Tailor again' : 'Tailor my resume for this job'}</button>
+      <button className={'btn' + (tailored ? '' : ' primary')} onClick={run} disabled={!!busy || setupMissing(state.profile)} title={setupMissing(state.profile) ? SETUP_REASON : undefined}>{busy === 'tailor' && <span className="spin" />}{busy === 'tailor' ? `${ai()} is writing… about a minute` : tailored ? 'Tailor again' : 'Tailor my resume for this job'}</button>
       <label className="check small"><input type="checkbox" checked={withCover} onChange={e => setWithCover(e.target.checked)} />Also write a cover letter</label>
     </div>
   )
@@ -336,7 +342,7 @@ function ResumeTab({ job, state, tailored, setTailored, reload, notify, go }: { 
   )
 }
 
-function ApplyTab({ job, ownPdf, tailored, setStatus, notify, goResume }: { job: Job; ownPdf: string; tailored: Tailored | null; setStatus: (s: JobStatus) => Promise<void>; notify: Toast; goResume: () => void }) {
+function ApplyTab({ needsSetup, job, ownPdf, tailored, setStatus, notify, goResume }: { needsSetup: boolean; job: Job; ownPdf: string; tailored: Tailored | null; setStatus: (s: JobStatus) => Promise<void>; notify: Toast; goResume: () => void }) {
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<PrefillResult | null>(null)
   const [earlier, setEarlier] = useState<PrefillResult[]>([])
@@ -356,8 +362,8 @@ function ApplyTab({ job, ownPdf, tailored, setStatus, notify, goResume }: { job:
       <More summary="How it works"><p className="muted small">The app types in your profile, attaches the tailored PDF and drafts answers to written questions. CAPTCHAs are yours to do.{job.source === 'workday' && ' This one is on Workday: the app presses Apply, signs in or fills the account page with the login saved in Settings, then fills each page as you move through it.'}</p></More>
       <div style={{ height: 12 }} />
       <div className="rowx">
-        <button className="btn primary" onClick={() => run(false)} disabled={busy}>{busy && <span className="spin" />}{busy ? 'Filling the form…' : 'Pre-fill application'}</button>
-        {res && <button className="btn" onClick={() => run(true)} disabled={busy}>Fill this page again</button>}
+        <button className="btn primary" onClick={() => run(false)} disabled={busy || needsSetup} title={needsSetup ? SETUP_REASON : undefined}>{busy && <span className="spin" />}{busy ? 'Filling the form…' : 'Pre-fill application'}</button>
+        {res && <button className="btn" onClick={() => run(true)} disabled={busy || needsSetup} title={needsSetup ? SETUP_REASON : undefined}>Fill this page again</button>}
         {job.status !== 'applied' ? <button className="btn" onClick={async () => { await setStatus('applied'); notify('Marked as applied.') }}>I submitted it: mark as applied</button> : <span className="pill good">Applied {job.appliedAt ? new Date(job.appliedAt).toLocaleDateString() : ''}</span>}
       </div>
       {res && (<div style={{ marginTop: 16 }}>

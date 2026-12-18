@@ -8,7 +8,8 @@
 // Every listing still goes through the normal filter (good employers, mechanical relevance, term, sponsorship).
 import type { Board, RawJob } from '../../shared/types'
 import { BOARDS, KNOWN } from '../companies'
-import { isAiLarge } from '../filter'
+import { activeRules, isAiLarge, titleInField } from '../filter'
+import { parseKeywords, simplifyCategories } from '../../shared/fields'
 import { UA, getJson, htmlToText } from './util'
 import { discoverFromUrls } from './discover'
 
@@ -104,13 +105,17 @@ export function placeUrl(raw: string): Placed | null {
 /** The id the employer's own board gives the same posting (see each source file). */
 export const placedId = (p: Placed): string => `${p.ats}:${p.ats === 'workday' ? p.board.split('|')[0] : p.board}:${p.jobId}`
 
-// Mechanical-type roles. Software-only categories are skipped here; the real relevance check is checkJob.
+// Mechanical-type roles (for another field: titles that could belong to it). Other categories are skipped here; the real relevance check is checkJob.
 const RELEVANT = /mechanic|mechatron|manufactur|hardware|aerospace|aeronaut|robot|propulsion|thermal|structur|design eng|product design|test eng|process eng|quality eng|industrial eng|materials|energy|automotive|vehicle|engineering (intern|co-?op|student)/i
 
 let cache: { etag: string; list: Listing[] } | null = null
 
 /** Downloads the list (only when it changed since the last refresh) and returns the relevant listings as jobs. */
 export async function fetchSimplify(): Promise<RawJob[]> {
+  const { field, keywords } = activeRules()
+  const cats = simplifyCategories(field || 'other')
+  const kw = parseKeywords(keywords)
+  const relevant = (t: string): boolean => (field === 'mechanical' ? RELEVANT.test(t) : titleInField(t)) || kw.some(k => t.toLowerCase().includes(k))
   const r = await fetch(LIST_URL, { headers: { ...UA, ...(cache?.etag ? { 'if-none-match': cache.etag } : {}) }, signal: AbortSignal.timeout(60_000) })
   if (r.status !== 304) {
     if (!r.ok) throw new Error(`${r.status} from GitHub`)
@@ -120,7 +125,7 @@ export async function fetchSimplify(): Promise<RawJob[]> {
   const out = new Map<string, RawJob>()
   for (const x of cache?.list || []) {
     if (!x.active || x.is_visible === false || (x.date_posted || 0) < since) continue
-    if (x.category !== 'Hardware' && !RELEVANT.test(x.title)) continue
+    if (!(x.category && cats.includes(x.category)) && !relevant(x.title)) continue
     const placed = placeUrl(x.url)
     const company = canonicalCompany(x.company_name)
     const url = placed?.url || x.url.replace(/[?&](utm_source|ref)=Simplify\b/gi, '').replace(/[?&]$/, '')

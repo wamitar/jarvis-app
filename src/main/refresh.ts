@@ -1,5 +1,6 @@
 import type { Board, Coverage, Job, RawJob, RefreshProgress, RefreshResult, Settings } from '../shared/types'
-import { emptyProfile, emptyResume } from '../shared/types'
+import { emptyResume } from '../shared/types'
+import { FIELD_REQUIRED, loadProfile } from './profile'
 import * as db from './db'
 import { checkJob, isInternTitle, regionOf, setRulesFromProfile, textProblem, ukAllowed, usAllowed } from './filter'
 import { allBoards, fetchAll, fetchDetail, FETCHERS_FOR_TEST, setDiscoveredBoards } from './sources'
@@ -22,7 +23,7 @@ export async function scorePending(settings: Settings, progress: (p: RefreshProg
   const pending: Job[] = db.unscoredJobs()
   if (!pending.length) return 0
   progress({ stage: 'Scoring', detail: `Asking ${aiName()} to score the matches`, done: 0, total: pending.length })
-  return scoreJobs(pending, resume, db.kvGet('profile', emptyProfile()), settings.scoreModel, (scored, done, total) => {
+  return scoreJobs(pending, resume, loadProfile(), settings.scoreModel, (scored, done, total) => {
     for (const s of scored) db.setScore(s.id, s.score, s.reasons, s.missing)
     progress({ stage: 'Scoring', detail: `Asking ${aiName()} to score the matches`, done, total })
   })
@@ -95,7 +96,10 @@ function discoverAndPrune(jobs: RawJob[], errors: string[], have: Board[], setti
 
 export async function refreshJobs(settings: Settings, progress: (p: RefreshProgress) => void, recheckRejected = false): Promise<RefreshResult> {
   const result: RefreshResult = { fetched: 0, passed: 0, added: 0, scored: 0, removed: 0, closed: 0, errors: [] }
-  setRulesFromProfile({ ...emptyProfile(), ...db.kvGet('profile', emptyProfile()) })
+  const profile = loadProfile()
+  // The search follows the field, so it is never guessed: no field, no refresh.
+  if (!profile.field) throw new Error(FIELD_REQUIRED)
+  setRulesFromProfile(profile)
   loadCompanySizes()
   // A discovered board is large when the app now counts its employer as large (KNOWN, curated, or judged by the AI).
   setDiscoveredBoards(db.kvGet<Board[]>('discoveredBoards', []).map(b => ({ ...b, big: b.big || isBigEmployer(b.company) })))

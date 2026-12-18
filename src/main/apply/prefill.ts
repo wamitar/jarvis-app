@@ -620,7 +620,7 @@ const isSchoolPicker = (f: Field): boolean => {
 /** The option that means "my school is not listed": exactly "Other", or "Other - Not Listed" / "School Not Listed" style. Never a real school. */
 const NOT_LISTED = /^\s*(other|other\s*[-–—:(]\s*(school |university |institution )?(not listed|not in (the )?list|unlisted)\)?|(school|university|institution) (is )?not listed|not listed)\s*$/i
 const notListedOption: Chooser = opts => opts.findIndex(o => NOT_LISTED.test(o))
-async function pickInCombobox(frame: Frame, loc: Locator, value: string, workday: boolean, choose?: Chooser): Promise<string | null> {
+async function pickInCombobox(frame: Frame, loc: Locator, value: string, workday: boolean, choose?: Chooser, noBlind = false): Promise<string | null> {
   await closeLists(frame)
   // With items already chosen, Workday's list of them covers the search box: focus it rather than click through.
   if ((await frame.locator('[data-automation-id="selectedItem"]').count().catch(() => 0)) > 0) await loc.focus()
@@ -688,7 +688,8 @@ async function pickInCombobox(frame: Frame, loc: Locator, value: string, workday
     // Only a list that is entirely new counts as a sub-list. If the same results are still showing (a long
     // field-of-study list, say), nothing more is clicked: picking its first entry would choose the wrong thing.
     const isSubList = sub.length > 0 && !sub.includes(picked) && !sub.some(o => shown.includes(o))
-    if (isSubList) { const second = await clickOption(frame, value, choose) || (await frame.locator(OPT + ':visible').first().click().then(() => sub[0]).catch(() => null)); if (second) picked += ' › ' + second }
+    // Field of study never takes a blind click on the first sub-option (noBlind): only one the chooser accepts.
+    if (isSubList) { const second = await clickOption(frame, value, choose) || (noBlind ? null : await frame.locator(OPT + ':visible').first().click().then(() => sub[0]).catch(() => null)); if (second) picked += ' › ' + second }
   }
   if (!picked) { lastSeen = shown.slice(0, 8); await clearSearch(loc) }
   // Escape only closes a list still open. Oracle Cloud's pickers close on the pick, and an Escape after that
@@ -774,8 +775,8 @@ const RULES: Rule[] = [
   [/relocat/i, p => p.willingToRelocate],
   [/gpa|grade point|cumulative average/i, p => p.gpa],
   [/graduat|completion date/i, p => p.graduation],
+  [/\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))|discipline|fields? of study|areas? of study|program of study/i, p => p.major],
   [/school|university|college|institution/i, p => p.school],
-  [/major|discipline|field of study|area of study|program of study/i, p => p.major],
   [/\bdegree\b/i, p => p.degree],
   [/start date|availab|when can you (start|begin)|earliest/i, p => p.availability],
   [/address( line)? ?1?$|street/i, p => p.address],
@@ -789,99 +790,248 @@ const RULES: Rule[] = [
  * name beats "Engineering, Mechanical", which beats "... Technology" or "... Technician". Nothing else is ever chosen.
  */
 // Degree words that may sit around a discipline's name without changing it ("Bachelor of Mechanical Engineering (BEng)").
-const DEGREE_WORDS = new Set(['bachelor', 'bachelors', 's', 'b', 'ba', 'bs', 'bsc', 'basc', 'beng', 'bse', 'master', 'masters', 'ms', 'msc', 'meng', 'honours', 'honors', 'hons', 'major', 'program', 'programme', 'undergraduate'])
+const DEGREE_WORDS = new Set(['bachelor', 'bachelors', 's', 'b', 'ba', 'bs', 'bsc', 'basc', 'beng', 'bse', 'master', 'masters', 'ms', 'msc', 'meng', 'bcom', 'bcomm', 'bba', 'mcom', 'mba', 'btech', 'honours', 'honors', 'hons', 'major', 'program', 'programme', 'undergraduate', 'co', 'op', 'coop', 'cooperative', 'operative', 'specialist', 'option'])
 /** The words that name the discipline itself: "Electro-Mechanical Engineering" gives electro + mechanical. */
 const disciplineWords = (s: string): string[] => norm(s).split(' ').filter(t => t && !GENERIC.has(t) && !DEGREE_WORDS.has(t))
-/** True when an option names exactly the major, and not a neighbouring discipline that shares a word with it. */
-const sameDiscipline = (option: string, major: string): boolean => {
-  const a = disciplineWords(option), b = disciplineWords(major)
+/** Words that say what KIND of degree it is. "Computer Science" and "Computer Engineering" share a discipline word but are different degrees. */
+const kindsOf = (s: string): string[] => [...new Set(norm(s).split(' ').flatMap(t => t === 'engineering' || t === 'engineer' ? ['engineering'] : t === 'science' || t === 'sciences' ? ['science'] : ['studies', 'management', 'applied'].includes(t) ? [t] : []))].sort()
+/**
+ * Bare options ("Mechanical") that still count as an engineering major with no kind word. Reviewed one by one: only a
+ * word that cannot name another degree. "Computer", "Physics", "Environmental", "Biomedical", "Industrial", "Chemical",
+ * "Software" can (CS, a science, a design degree, chemistry ...), so for those only "X Engineering" / "Engineering, X" counts.
+ */
+const BARE_OK = new Set(['mechanical'])
+/** Sub-specialty words that may sit between the discipline and "Engineering" without changing the degree, per discipline (reviewed). */
+const SUBSPEC: Record<string, string[]> = { mechanical: ['design', 'systems', 'manufacturing'] }
+/**
+ * An option with its program-variant words taken out, for an engineering major: a leading "Applied" ("Applied Mechanical
+ * Engineering"), "Science" right after "Engineering" ("Mechanical Engineering Science"), and a reviewed sub-specialty
+ * ("Mechanical Design Engineering"). Co-op, Honours and the like are dropped for every major by disciplineWords.
+ */
+const reduceVariant = (option: string, major: string): string => {
+  if (kindsOf(major).join() !== 'engineering') return option
+  let t = norm(option).split(' ')
+  if (t[0] === 'applied') t = t.slice(1)
+  t = t.filter((w, i) => !((w === 'science' || w === 'sciences') && t[i - 1] === 'engineering'))
+  const b = disciplineWords(major)
+  const q = b.length === 1 ? SUBSPEC[b[0]] : undefined
+  if (q) t = t.filter((w, i) => !(q.includes(w) && t[i - 1] === b[0] && t[i + 1] === 'engineering'))
+  return t.join(' ')
+}
+/** The option's own words (no separators) name the major, and nothing else. */
+const sameCore = (option: string, major: string): boolean => {
+  const o = reduceVariant(option, major)
+  const a = disciplineWords(o), b = disciplineWords(major)
   // "Mechanical Engineering Technology" is a technician program, not the degree (unless that is the major).
   if (/technolog|technician/i.test(option) && !/technolog|technician/i.test(major)) return false
+  // "Computer Science" is not "Computer Engineering", and "Engineering Physics" is not "Physics": the kind words must be
+  // the same. A bare option is only accepted for the reviewed BARE_OK words.
+  const ka = kindsOf(o).join(), kb = kindsOf(major)
+  if (ka !== kb.join() && !(ka === '' && kb.join() === 'engineering' && b.length === 1 && BARE_OK.has(b[0]))) return false
   return !!b.length && a.length === b.length && b.every(k => a.includes(k))
 }
+/** True when an option names exactly the major, and not a neighbouring discipline that shares a word with it. */
+const sameDiscipline = (option: string, major: string): boolean => {
+  if (sameCore(option, major)) return true
+  // "Commerce - Finance", "Business: Finance": the discipline as its own part, next to nothing but its broader category.
+  const parts = option.replace(/\([^)]*\)/g, ' ').split(/\s[-\u2013\u2014:\/]\s|\s?[:\/]\s?/).map(t => t.trim()).filter(Boolean)
+  if (parts.length < 2) return false
+  const hit = parts.filter(t => sameCore(t, major))
+  return hit.length === 1 && parts.every(t => t === hit[0] || studyBroader(major).some(c => norm(c) === norm(t)))
+}
+/** An engineering major (never a technology / technician program). */
+const isEngineeringMajor = (major: string): boolean => /\bengineering\b|\bmechatronics\b/i.test(major) && !/technolog|technician/i.test(major)
 /**
- * Picks the major from a list. Strict: only the exact discipline ("Mechanical Engineering", "Engineering,
- * Mechanical"). Loose (the last resort): any option naming it, preferring the closest.
+ * Combined programs, from an explicit reviewed allow-list (any other "X and Y Engineering" is a different degree):
+ *   Mechanical Engineering  <-> Mechanical and Aerospace / Industrial / Mechatronics / Manufacturing Engineering
+ *   Electrical Engineering / Computer Engineering  <-> Electrical and Computer Engineering
+ * The option's discipline words must be exactly that pair, joined by "and"/"&", with the engineering kind.
+ */
+const JOINT: Record<string, string[][]> = {
+  mechanical: [['aerospace', 'mechanical'], ['industrial', 'mechanical'], ['mechanical', 'mechatronics'], ['manufacturing', 'mechanical']],
+  electrical: [['computer', 'electrical']], computer: [['computer', 'electrical']]
+}
+const jointProgram = (option: string, major: string): boolean => {
+  const b = disciplineWords(major)
+  if (!isEngineeringMajor(major) || kindsOf(major).join() !== 'engineering' || b.length !== 1 || !JOINT[b[0]]) return false
+  if (/technolog|technician/i.test(option) || !/\band\b|&/i.test(option) || kindsOf(option).join() !== 'engineering') return false
+  const w = [...disciplineWords(option)].sort().join(' ')
+  return JOINT[b[0]].some(pair => pair.join(' ') === w)
+}
+const acceptableStudy = (option: string, major: string): boolean => sameDiscipline(option, major) || jointProgram(option, major)
+/**
+ * The reviewed map of broader categories a major may fall back to when no option names it. A list's option must equal
+ * one of these (whole option, case and punctuation ignored). Anything not listed here is never chosen. Bare "Other"
+ * is not listed: an unlisted category is left empty for the person to answer.
+ *   engineering majors (any "... Engineering", Mechatronics)     -> Engineering, General Engineering, Engineering General, Engineering Other, Other Engineering
+ *   Finance, Accounting, Commerce, Business Administration,
+ *   Marketing, Management, Business                              -> Business, Commerce, Business Administration (Accounting: Business, Commerce only)
+ *   Economics                                                    -> Social Sciences, Social Science
+ *   Computer Science, Computing Science                          -> Computing, Computing Science, Computer and Information Sciences
+ *   everything else (Data Science, Statistics, Mathematics, ...)  -> none: only the exact discipline
+ * Engineering technology majors get no broader category either. Software Engineering never falls to "Computer Science".
+ */
+function studyBroader(major: string): string[] {
+  const m = norm(major)
+  if (!m || /technolog|technician/.test(m)) return []
+  if (isEngineeringMajor(major)) return ['Engineering', 'General Engineering', 'Engineering General', 'Engineering Other', 'Engineering, Other', 'Other Engineering']
+  if (m === 'accounting' || m === 'accountancy') return ['Business', 'Commerce']
+  if (/^(finance|commerce|business administration|business|marketing|management|business management)$/.test(m)) return ['Business', 'Commerce', 'Business Administration']
+  if (m === 'economics') return ['Social Sciences', 'Social Science']
+  if (m === 'computer science' || m === 'computing science') return ['Computing', 'Computing Science', 'Computer and Information Sciences']
+  return []
+}
+/** Chooses an option equal to one of the allowed broader categories, in the map's order. */
+const broaderChooser = (major: string): Chooser => options => {
+  const n = options.map(o => (PLACEHOLDER.test(o.trim()) ? '' : norm(o)))
+  for (const c of studyBroader(major)) { const i = n.indexOf(norm(c)); if (i >= 0) return i }
+  return -1
+}
+/**
+ * Picks the major from a list: only the exact discipline ("Mechanical Engineering", "Engineering, Mechanical"), and
+ * for engineering majors a combined program that contains it. Non-strict adds the joint programs; neither ever picks a
+ * neighbouring discipline ("Computer Engineering" for "Computer Science", "Financial Engineering" for "Finance").
  */
 function studyChooser(major: string, strict = false): Chooser {
   const want = norm(major)
   const key = want.split(' ').filter(t => !GENERIC.has(t))
   return options => {
     const n = options.map(o => (PLACEHOLDER.test(o.trim()) ? '' : norm(o)))
-    if (!key.length) return bestOption(options, major)
-    if (strict) {
-      let best = -1
-      n.forEach((o, i) => { if (o && sameDiscipline(o, major) && (best < 0 || o.length < n[best].length)) best = i })
-      return best
-    }
-    const rank = (o: string): number => {
-      if (o === want || o === `engineering ${key.join(' ')}`) return 0
-      if (/technolog|technician/.test(o)) return 4
-      // A neighbouring discipline that shares the word ("electro mechanical") is a worse fit than the plain one.
-      const extra = disciplineWords(o).length - key.length
-      return (/engineering/.test(o) ? 1 : 2) + (extra > 0 ? 1 : 0)
-    }
+    if (!want) return -1
+    if (!key.length) return n.indexOf(want)
     let best = -1
-    n.forEach((o, i) => {
-      if (!o || !key.every(k => ` ${o} `.includes(` ${k} `))) return
-      if (best < 0 || rank(o) < rank(n[best]) || (rank(o) === rank(n[best]) && o.length < n[best].length)) best = i
-    })
+    n.forEach((o, i) => { if (o && sameDiscipline(options[i], major) && (best < 0 || o.length < n[best].length)) best = i })
+    if (best >= 0 || strict) return best
+    n.forEach((o, i) => { if (o && jointProgram(options[i], major) && (best < 0 || o.length < n[best].length)) best = i })
     return best
   }
 }
+/** The whole decision for a list of options: exact discipline, then a joint program, then a reviewed broader category; -1 = leave empty. */
+function pickStudy(major: string, options: string[]): { index: number; how: 'exact' | 'joint' | 'broader' | 'none' } {
+  if (!major.trim()) return { index: -1, how: 'none' }
+  let i = studyChooser(major, true)(options); if (i >= 0) return { index: i, how: 'exact' }
+  i = studyChooser(major)(options); if (i >= 0) return { index: i, how: 'joint' }
+  i = broaderChooser(major)(options); return i >= 0 ? { index: i, how: 'broader' } : { index: -1, how: 'none' }
+}
 /** The ways a major is searched for, in order: as written, "Engineering, Mechanical", then the key word alone. */
 function studyTerms(major: string): string[] {
+  if (!major.trim()) return []
   const key = norm(major).split(' ').filter(t => !GENERIC.has(t))
   const m = major.trim().match(/^(.+?)\s+engineering$/i)
   return [...new Set([major.trim(), m ? `Engineering, ${m[1]}` : '', key.map(k => k[0].toUpperCase() + k.slice(1)).join(' ')].filter(Boolean))]
 }
-const isStudy = (f: Field): boolean => STUDY.test(`${f.label} ${f.question}`) && ['combobox', 'dropdown', 'select', 'radio', 'text'].includes(f.kind) && !/minor|other|if (other|not)|specify/i.test(f.label)
-const showsMajor = (value: string, major: string): boolean => { const key = norm(major).split(' ').filter(t => !GENERIC.has(t)); const v = ` ${norm(value)} `; return !!value.trim() && key.every(k => v.includes(` ${k} `)) }
+/**
+ * The last check on anything that is about to be put into a field-of-study field, whatever its source (the AI, a saved
+ * answer, a rule). Returns what may be entered, or undefined to leave the field empty. A text box gets the major itself;
+ * a list gets only an option that names the major or an allowed broader category (otherwise pickStudy's own choice).
+ */
+function guardStudy(f: Field, v: Answer['value'] | undefined, major: string): Answer['value'] | undefined {
+  if (!isStudy(f)) return v
+  if (!major.trim() || v === undefined || typeof v === 'boolean') return undefined
+  const ok = (o: string): boolean => acceptableStudy(o, major) || studyBroader(major).some(c => norm(c) === norm(o))
+  if (Array.isArray(v)) { const keep = v.filter(o => typeof o === 'string' && o.trim() && ok(o)); return keep.length ? keep : undefined }
+  if (!v.trim()) return v
+  if (f.options.length) {
+    const hit = f.options.findIndex(o => norm(o) === norm(v))
+    if (hit >= 0 && ok(f.options[hit])) return f.options[hit]
+    const i = pickStudy(major, f.options).index
+    return i >= 0 && (norm(v) === norm(major) || ok(v)) ? f.options[i] : undefined
+  }
+  return f.kind === 'text' || f.kind === 'textarea' ? major.trim() : ok(v) ? v : major.trim()
+}
+/** The AI prompt's rule for field-of-study questions: the same strict rules the code uses, for any discipline. */
+function studyRule(major: string): string {
+  if (!major.trim()) return 'Field of study, major or discipline: candidate_facts has no major. Leave every such question EMPTY (even if required); never guess one.'
+  const wide = studyBroader(major)
+  return `Field of study, major or discipline: the candidate's field of study is "${major}". With options, choose the option that names "${major}" exactly (as a whole, not a neighbour that merely shares a word: e.g. never Computer Engineering for Computer Science, never Financial Engineering for Finance, never a "... Technology" program), ${wide.length ? `or, only if no option names it, one of these broader categories: ${wide.map(w => `"${w}"`).join(', ')}` : 'and if no option names it there is no allowed broader category'}; never a different discipline, never "Other" unless listed here. If none fits, answer with an empty value (do not guess). Without options, write "${major}".`
+}
+/** Options that look like fields of study ("Mechanical Engineering", "Business"), not Yes/No or Co-op/Regular. */
+const DISCIPLINE_WORD = /mechanical|electrical|\\bcivil\\b|chemical|aerospace|biomedical|industrial|software|mechatronic|kinesiology|psycholog|mathematics|statistics|economics|accounting|commerce|physics|chemistry|biology|engineering|science|business|financ|account|commerce|econom|mathematic|statistic|physics|chemi|biolog|psycholog|nurs|\barts?\b|histor|education|\blaw\b|management|marketing|computer|information|technolog|studies|health|kinesiolog|architect|philosoph|sociolog|politic|english|design|analytics|software|mechatronic|actuarial|humanities/i
+const disciplineOptions = (options: string[]): boolean => {
+  const o = options.map(t => t.trim()).filter(t => t && !PLACEHOLDER.test(t))
+  if (!o.length) return true   // list not read yet: decided by the label alone
+  if (o.every(t => /^(yes|no|true|false|n\/?a|not applicable|prefer not.*|i don'?t know)$/i.test(t))) return false
+  return o.length > 8 || o.some(t => DISCIPLINE_WORD.test(t))
+}
+/**
+ * Is this field the field of study? Its label (or short question) must name it; a free-text box only when that text is
+ * short and not a question; a textarea never; and a list only when its options look like disciplines. So "Are you
+ * enrolled in a degree program?" (Yes/No) and "Which study program are you in?" (Co-op/Regular) are ordinary questions.
+ */
+const isStudy = (f: Field): boolean => {
+  if (!['combobox', 'dropdown', 'select', 'radio', 'text', 'checkboxes'].includes(f.kind)) return false
+  const label = f.label.trim()
+  // "If other, please specify", "Minor" are not the major; "Major / Minor" and "Field of study (other)" are.
+  if (/if (other|not)|specify|please (describe|explain)|^\W*other\b/i.test(label) || (/\bminors?\b/i.test(label) && !/\bmajors?\b/i.test(label))) return false
+  const edu = /educat|school|universit|college|academ|degree|studies/i.test(`${f.section} ${f.question}`)
+  const ok = (t: string): boolean => f.kind !== 'text' || (t.trim().split(/\s+/).length <= 6 && !/\?/.test(t))
+  const strong = [f.label, f.question].some(t => !!t && ok(t) && STUDY_STRONG.test(t))
+  const ambiguous = [f.label, f.question].some(t => !!t && ok(t) && (STUDY_AMBIG.test(t) || (edu && (STUDY_BARE.test(t.trim()) || STUDY_EDU.test(t)))))
+  if (!strong && !ambiguous) return false
+  if (f.kind === 'text') return true
+  // An unambiguous "Field of study" / "Major" is one whatever its options (ME, EE, Aerospace ...), unless they are all Yes/No.
+  if (strong) return !(f.options.length && f.options.filter(t => t.trim() && !PLACEHOLDER.test(t.trim())).every(t => /^(yes|no|true|false|n\/?a|not applicable|prefer not.*|i don'?t know)$/i.test(t.trim())))
+  return disciplineOptions(f.options)
+}
 
+/** Empties a picker that holds a wrong field of study (Workday: Backspace removes the chosen item; elsewhere the search box is cleared). */
+async function clearStudyValue(frame: Frame, loc: Locator): Promise<void> {
+  await loc.focus().catch(() => {}); await clearSearch(loc); await loc.press('Backspace').catch(() => {}); await closeLists(frame)
+  await loc.evaluate((e: HTMLElement) => e.blur()).catch(() => {})
+}
 /** Fills a field-of-study field with the profile's major by rule (never by Claude), then reads it back to be sure. */
 async function fillStudy(p: Page, x: Located, major: string, workday: boolean, res: PrefillResult): Promise<void> {
   const { frame, f } = x
   const label = short(f)
   const choose = studyChooser(major)
   const loc = frame.locator(`[data-ih-idx="${f.idx}"]`).first()
-  if (f.kind === 'text') { await typeInto(loc, major, workday); res.filled.push(`${label}: ${major}`); return }
+  if (f.kind === 'text' || f.kind === 'textarea') { await typeInto(loc, major, workday); res.filled.push(`${label}: ${major}`); return }
   if (f.kind === 'combobox') {
     let lastOffered: string[] = []
     // First every search term looking for the exact discipline; only then the closest option. Workday's search can
     // list a neighbour first ("Electro-Mechanical Engineering" for "Mechanical Engineering"), which is not the major.
     for (const strict of [true, false]) {
       for (const term of studyTerms(major)) {
-        const got = await pickInCombobox(frame, loc, term, workday, strict ? studyChooser(major, true) : choose).catch(() => null)
+        const got = await pickInCombobox(frame, loc, term, workday, strict ? studyChooser(major, true) : choose, true).catch(() => null)
         if (!got) { lastOffered = lastSeen; continue }
         await p.waitForTimeout(500)
         const now = (await collectAll(p)).find(y => y.f.idx === f.idx || (y.f.label === f.label && y.f.section === f.section))
         const shown = now?.f.value || got
-        const fits = strict ? sameDiscipline(shown, major) || sameDiscipline(got, major) : showsMajor(shown, major) || showsMajor(got, major)
-        if (!now || fits) { res.filled.push(`${label}: ${got}${strict ? '' : ` (closest option; this list has no plain "${major}")`}`); return }
+        const fits = acceptableStudy(shown, major) || acceptableStudy(got, major)
+        if (!now || fits) { res.filled.push(`${label}: ${got}${strict ? '' : ` (combined program containing "${major}")`}`); return }
         lastOffered = [shown]
         // A wrong pick stays chosen in Workday's picker: remove it before the next search.
-        if (workday && now.f.value.trim()) { await loc.focus().catch(() => {}); await clearSearch(loc); await loc.press('Backspace').catch(() => {}); await closeLists(frame) }
+        // Any site: a pick that is not the major is removed, never left in the form.
+        if (now.f.value.trim()) await clearStudyValue(frame, loc)
       }
     }
-    // Greenhouse's discipline list is a short fixed one ("Engineering", "Computer Science", ...) with no "Mechanical
-    // Engineering": its broad category (the last word of the major, matched whole) is the nearest honest choice.
+    // Greenhouse's and Oracle's lists are short fixed ones ("Engineering", "Business", ...): the reviewed broader categories
+    // for this major (studyBroader), whole option only. Never a different discipline; otherwise left empty and reported.
     if (isOracleUrl(frame.page().url()) || await loc.evaluate((e: HTMLElement) => !!e.closest('.selectize-control')).catch(() => false)) {
-      for (const word of norm(major).split(' ').filter(t => t.length > 3).reverse()) {
-        const got = await pickInCombobox(frame, loc, word, workday, opts => opts.findIndex(o => norm(o) === word)).catch(() => null)
-        if (got) { res.filled.push(`${label}: ${got} (closest option; this list has no "${major}")`); return }
+      for (const cat of studyBroader(major)) {
+        const got = await pickInCombobox(frame, loc, cat, workday, opts => opts.findIndex(o => norm(o) === norm(cat)), true).catch(() => null)
+        if (got) { res.filled.push(`${label}: ${got} (broader category; this list has no "${major}")`); return }
       }
     }
-    res.skipped.push(`${label} (could not find ${major}${lastOffered.length ? `; the list offered: ${lastOffered.map(o => o.slice(0, 30)).join(', ')}` : ''})`)
+    // A value the site put there itself (Oracle, Greenhouse, SuccessFactors) that is not the major is removed too.
+    if (f.value.trim() && !acceptableStudy(f.value, major) && !studyBroader(major).some(c => norm(c) === norm(f.value))) { await clearStudyValue(frame, loc); res.skipped.push(`${label}: removed "${f.value.slice(0, 40)}" (not your major)`) }
+    res.skipped.push(`${label} (could not find ${major}${lastOffered.length ? `; the list offered: ${lastOffered.map(o => o.slice(0, 30)).join(', ')}` : ''}; left empty, please choose it yourself)`)
     return
   }
   if (f.kind === 'dropdown' && !f.options.length) await readOptions(frame, f)
-  const exact = studyChooser(major, true)(f.options)
-  const i = exact >= 0 ? exact : choose(f.options)
-  if (i < 0) { res.skipped.push(`${label} (no ${major} option; it offered: ${f.options.slice(0, 8).map(o => o.slice(0, 30)).join(', ')})`); return }
+  const i = pickStudy(major, f.options).index
+  if (i < 0 && f.value.trim() && !acceptableStudy(f.value, major) && !studyBroader(major).some(c => norm(c) === norm(f.value))) res.skipped.push(`${label}: the site pre-selected "${f.value.slice(0, 40)}", which is not your major; please change it yourself`)
+  if (i < 0) { res.skipped.push(`${label} (no ${major} option; it offered: ${f.options.slice(0, 8).map(o => o.slice(0, 30)).join(', ')}; left empty, please choose it yourself)`); return }
   await applyAnswer(x, f.options[i], workday, res)
 }
 
-const STUDY = /field of study|\bmajor\b|discipline|area of study|program of study|specialization/i
+/** Terms that can only mean the field of study. */
+const STUDY_STRONG = /fields? of study|areas? of study|programs? of study|course of study|discipline|\bmajors?\b(?! (accomplish|achiev|project|incident|issue|challenge|responsib|contribut|change|event|decision|fail))/i
+/** Terms that also appear in ordinary questions ("enrolled in a degree program?"): a list must look like disciplines. */
+const STUDY_AMBIG = /study (area|program(me)?)|academic program(me)?|degree program(me)?/i
+const STUDY = new RegExp(`${STUDY_STRONG.source}|${STUDY_AMBIG.source}`, 'i')
+const STUDY_EDU = /concentration|speciali[sz]ation/i
+const STUDY_BARE = /^\W*(field|program(me)?( name)?|subject|course|study|area|specialty)\W*$/i
 /** A required tick box that only records agreement (terms, privacy, "I certify", "I have read"): always ticked. */
 const CONSENT = /\b(i (have read|agree|accept|consent)|consent|agree|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice|statement)|(information|answers|statements?) (provided |given |above )?(is|are) (true|accurate|correct|complete))/i
 /** Statements of fact the AI must judge, even when worded as "I acknowledge / I certify ...". */
@@ -932,6 +1082,7 @@ function savedAnswer(f: Field, p: Profile): string {
  * "Class 5", "Class G"...), or leaves the question out. A saved answer for this question is adapted to the closest option here.
  */
 function withSaved(f: Field, v: Answer['value'] | undefined, p: Profile): Answer['value'] | undefined {
+  if (isStudy(f)) return v   // a saved major can be stale or from another school; field of study only ever comes from the profile
   if (!['select', 'radio', 'dropdown', 'combobox', 'text', 'textarea'].includes(f.kind) || (v !== undefined && v !== '' && typeof v !== 'string')) return v
   const saved = savedAnswer(f, p)
   if (!saved || saved === v) return v
@@ -947,6 +1098,10 @@ function withSaved(f: Field, v: Answer['value'] | undefined, p: Profile): Answer
  */
 async function decide(fields: Field[], job: Job, profile: Profile, resume: Resume, tailored: Tailored | null, model: string, retry?: Map<number, string>, whys?: Map<number, string>): Promise<Map<number, Answer['value']>> {
   whys?.clear()   // ids are renumbered on every pass
+  // Field of study is never guessed: with no major in the profile these questions are not sent to the AI at all.
+  if (!profile.major.trim()) fields = fields.filter(f => !isStudy(f))
+  if (!fields.length) return new Map()
+  const studyIds = new Set(fields.filter(isStudy).map(f => f.idx))
   // The local date, not UTC: after 7 p.m. Eastern the UTC date is already tomorrow, and forms that want "today" refuse it.
   const now = new Date(); const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   const list = fields.map(f => ({
@@ -1009,7 +1164,7 @@ How to answer:
 - Preferred method of contact: Email.
 - AI screening, AI interviews or automated/AI evaluation of the application: answer No (opt out) whenever the form offers the choice.
 - "How did you hear about us?": always the company's careers website. Pick the option closest to that ("Careers Website", "Company Website", "Corporate Website", "Career Site"); for a free-text box or a "please specify" box write "Company careers website". Only if no such option exists, pick a job board, then "Other".
-- Field of study, major or discipline: always the major in candidate_facts. With options, pick that exact discipline or the option that names it (never a different engineering discipline such as aerospace); if none names it, pick the closest general option (e.g. "Engineering", "Other"). Without options, search for the major's exact name.
+- ${studyRule(profile.major)}
 - School: the school in candidate_facts. Degree being pursued: the bachelor's degree option ("Bachelor's", "Bachelor of Engineering", "BEng", "BS").
 - Education dates: start = when the candidate started university (work it out from the expected graduation and a 4-year program if not given); end / graduation = the expected graduation in candidate_facts. A separate month field gets the month (e.g. "April"), a year field the year (e.g. "2029").
 - "Highest level of education completed": the candidate has NOT finished a degree yet; pick high school / secondary (or the closest "some college / currently enrolled" option).
@@ -1040,7 +1195,15 @@ Reply with JSON only: {"answers": [{"id": 0, "value": "...", "guess": "..."}]} w
   if (process.env.IH_AUTOAPPLY_DEBUG) console.log(`[decide${retry ? ' retry' : ''}] ${JSON.stringify(list.map(f => ({ id: f.id, type: f.type, label: f.label.slice(0, 60), q: (f as { question?: string }).question?.slice(0, 60), opts: (f as { options?: string[] }).options?.slice(0, 6) })))}\n  => ${JSON.stringify(reply).slice(0, 1500)}`)
   const arr = Array.isArray(reply) ? reply : reply?.answers || []
   const map = new Map<number, Answer['value']>()
-  for (const a of arr) if (a && typeof a.id === 'number') { map.set(a.id, a.value); if (whys && typeof a.guess === 'string' && a.guess.trim()) whys.set(a.id, a.guess.trim().slice(0, 200)) }
+  for (const a of arr) if (a && typeof a.id === 'number') {
+    // A field-of-study answer must name the major or be one of the allowed broader categories; anything else is dropped (left empty).
+    if (studyIds.has(a.id)) {
+      const f = fields.find(y => y.idx === a.id)!
+      const g = guardStudy(f, a.value, profile.major)
+      if (g === undefined) continue
+      a.value = g
+    }
+    map.set(a.id, a.value); if (whys && typeof a.guess === 'string' && a.guess.trim()) whys.set(a.id, a.guess.trim().slice(0, 200)) }
   return map
 }
 
@@ -1650,7 +1813,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
     const key = norm(profile.major).split(' ').filter(t => !GENERIC.has(t))
     let cleared = false
     for (const x of fields) {
-      if (x.f.kind !== 'combobox' || !STUDY.test(`${x.f.label} ${x.f.question}`) || !x.f.value.trim()) continue
+      if (x.f.kind !== 'combobox' || !isStudy(x.f) || !x.f.value.trim()) continue
       if (!key.length || sameDiscipline(x.f.value, profile.major)) continue
       const loc = x.frame.locator(`[data-ih-idx="${x.f.idx}"]`).first()
       await loc.focus().catch(() => {})
@@ -1707,6 +1870,11 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
    */
   const apply = async (x0: Located, v: Answer['value']): Promise<void> => {
     let x = fresh ? fresh.get(x0.key) : x0
+    if (x && isStudy(x.f)) {
+      const g = guardStudy(x.f, v, profile.major)
+      if (g === undefined || g === '') { res.skipped.push(`${short(x.f)} (not a match for your major; left empty, please choose it yourself)`); return }
+      v = g
+    }
     if (!x) return   // an earlier answer removed this field (it was a follow-up that no longer applies)
     if (!(await exists(x))) { await recollect(); x = fresh!.get(x0.key); if (!x) return }
     const shown = (Array.isArray(v) ? v.join(', ') : String(v)).slice(0, 80)
@@ -1750,6 +1918,9 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
   for (let pass = 0; pass < 5 && Date.now() < fillDeadline; pass++) {
     fresh = null
     // Field of study is filled by rule from the profile, before Claude sees the rest of the page.
+    if (!profile.major.trim()) {
+      for (const x of fields.filter(y => isStudy(y.f) && !attempted.has(y.key))) { attempted.add(x.key); res.skipped.push(`${short(x.f)} (your profile has no major; left empty, please fill it in)`) }
+    }
     if (profile.major.trim()) {
       let touched = false
       for (const x of fields.filter(y => isStudy(y.f) && !attempted.has(y.key))) {
@@ -2518,7 +2689,7 @@ export async function fillAgain(args: Args, hooks: WorkdayHooks): Promise<Prefil
 }
 
 /** For tests: fill whatever page is open, without the Workday walk. */
-export const _test = { cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
+export const _test = { cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, studyBroader, pickStudy, guardStudy, isStudy, withSaved, ruleAnswer, RULES, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
 
 /** A fresh tab in the application browser, for auto-apply. */
 async function newTab(profileDir: string, hidden = false): Promise<Page> {

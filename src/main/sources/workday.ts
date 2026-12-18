@@ -1,5 +1,7 @@
 import type { Board, RawJob } from '../../shared/types'
 import { getJson, htmlToText } from './util'
+import { searchTerms } from '../../shared/fields'
+import { activeRules } from '../filter'
 
 interface WdPosting { title: string; externalPath: string; locationsText?: string; postedOn?: string; bulletFields?: string[] }
 interface WdDetail { jobPostingInfo?: { jobDescription?: string; location?: string; additionalLocations?: string[]; country?: { descriptor?: string }; startDate?: string; externalUrl?: string } }
@@ -9,13 +11,13 @@ const base = (b: Board): { api: string; site: string } => {
   return { api: `https://${tenant}.${dc}.myworkdayjobs.com/wday/cxs/${tenant}/${site}`, site: `https://${tenant}.${dc}.myworkdayjobs.com/${site}` }
 }
 
-// Workday has no "all jobs" feed, so we search for a few phrases and merge the results.
-const SEARCHES = ['mechanical intern', 'mechanical co-op', 'engineering intern', 'engineering student']
+// Workday has no "all jobs" feed, so we search for a few phrases (they follow the profile's field) and merge the results.
+const searches = (): string[] => { const r = activeRules(); return searchTerms(r.field || 'other', r.keywords).workday }
 
 export async function fetchWorkday(b: Board): Promise<RawJob[]> {
   const { api, site } = base(b)
   const seen = new Map<string, RawJob>()
-  for (const searchText of SEARCHES) {
+  for (const searchText of searches()) {
     for (let offset = 0; offset < 60; offset += 20) {
       const data = await getJson<{ total?: number; jobPostings?: WdPosting[] }>(`${api}/jobs`, {
         method: 'POST', headers: { 'content-type': 'application/json' },

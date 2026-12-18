@@ -3,21 +3,29 @@ import type { AppState } from '../../../shared/api'
 import type { Board, Settings, WorkdayLogin } from '../../../shared/types'
 import { errText, type Toast } from '../App'
 import { Section, More } from '../components/Section'
+import { searchTerms, type FieldId } from '../../../shared/fields'
+import { AiNotice } from '../components/SetupCard'
+import type { AiStatus } from '../../../shared/api'
 
 const BIG_TECH = ['Amazon', 'AMD', 'Apple', 'Google', 'Microsoft', 'Netflix', 'NVIDIA', 'Intel', 'Qualcomm', 'OpenAI', 'Anthropic', 'SpaceX']
 // Sites that forbid or block automated readers. The app links to their own search instead.
-export const BLOCKED: [string, string][] = [
-  ['Meta', 'https://www.metacareers.com/jobs?q=mechanical%20intern'],
-  ['Tesla', 'https://www.tesla.com/careers/search/?query=mechanical%20intern&site=US']
-]
+// The search is built from the person's field ("mechanical intern" for mechanical, "finance intern" for finance).
+export const blockedLinks = (field: FieldId | ''): [string, string][] => {
+  const q = encodeURIComponent(field ? searchTerms(field, '').workday[0] : 'intern')
+  return [
+    ['Meta', `https://www.metacareers.com/jobs?q=${q}`],
+    ['Tesla', `https://www.tesla.com/careers/search/?query=${q}&site=US`]
+  ]
+}
 
 /** What the last "Get jobs" run found at each company: proof a company was searched even when nothing matched. */
 function Coverage({ state }: { state: AppState }) {
+  const field = state.profile.field
   const cov = state.coverage
   if (!cov.length) return <p className="muted small" style={{ marginTop: 10 }}>Press Get jobs once to see what each company returned.</p>
   const row = (c: (typeof cov)[number]) => (
     <tr key={c.company}><td>{c.company}</td><td className="num">{c.error ? '–' : c.read.toLocaleString()}</td><td className="num">{c.error ? '–' : c.interns}</td><td className="num"><b>{c.matched}</b></td>
-      <td className="muted small">{c.error ? `Could not be read: ${c.error}` : c.matched ? '' : c.interns ? 'Internships posted, but none are mechanical-related undergrad roles in the USA or Canada' : 'No internships posted for these searches right now'}</td></tr>
+      <td className="muted small">{c.error ? `Could not be read: ${c.error}` : c.matched ? '' : c.interns ? `Internships posted, but none are ${field === 'mechanical' ? 'mechanical-related' : 'in your field'} undergrad roles in the USA or Canada` : 'No internships posted for these searches right now'}</td></tr>
   )
   const head = <thead><tr><th>Company</th><th>Postings read</th><th>Internships</th><th>In your list</th><th /></tr></thead>
   const big = BIG_TECH.map(n => cov.find(c => c.company === n)).filter((c): c is (typeof cov)[number] => !!c)
@@ -27,7 +35,7 @@ function Coverage({ state }: { state: AppState }) {
       <h3>Big tech in the last search</h3>
       <table>{head}<tbody>
         {big.map(row)}
-        {BLOCKED.map(([name, url]) => <tr key={name}><td>{name}</td><td>–</td><td>–</td><td>–</td>
+        {blockedLinks(field).map(([name, url]) => <tr key={name}><td>{name}</td><td>–</td><td>–</td><td>–</td>
           <td className="small">Its site does not allow automated reading. <a onClick={() => window.api.openExternal(url)}>Open {name}'s internship search</a>, then use Add a job by link.</td></tr>)}
       </tbody></table>
       <details style={{ marginTop: 10 }}><summary className="small" style={{ cursor: 'pointer' }}>All {rest.length} other companies</summary><table>{head}<tbody>{rest.map(row)}</tbody></table></details>
@@ -35,7 +43,7 @@ function Coverage({ state }: { state: AppState }) {
   )
 }
 
-export function SettingsPage({ state, reload, notify }: { state: AppState; reload: () => Promise<void>; notify: Toast }) {
+export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStatus | null; state: AppState; reload: () => Promise<void>; notify: Toast }) {
   const [s, setS] = useState<Settings>(state.settings)
   const [nb, setNb] = useState<Board>({ company: '', ats: 'greenhouse', id: '', big: false })
   const [busy, setBusy] = useState(false)
@@ -80,6 +88,8 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
             <option value="claude">Claude (Claude Code sign-in, your Claude plan)</option>
             <option value="codex">ChatGPT (Codex sign-in, your ChatGPT plan)</option>
           </select></label>
+        {aiInfo && <p className="muted small" style={{ marginBottom: 10 }}>Found on this Mac: Claude Code {aiInfo.claude ? 'yes' : 'no'}, Codex {aiInfo.codex ? 'yes' : 'no'}.</p>}
+        <AiNotice info={aiInfo} />
         <div className="grid2">
           <label className="f"><span>Model for scoring jobs</span>
             <select style={{ width: '100%' }} value={s.scoreModel} onChange={e => save({ ...s, scoreModel: e.target.value })}><option value="haiku">{codex ? 'GPT Luna' : 'Haiku'} (lightest on your plan)</option><option value="sonnet">{codex ? 'GPT Sol' : 'Sonnet'}</option><option value="opus">{codex ? 'GPT Astra' : 'Opus'}</option></select></label>
@@ -126,7 +136,7 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
             <li><b>Narrow use.</b> It only looks at mail that arrived after the application started, from a job site, about verifying. Nothing is sent to the AI.</li>
             <li><b>Your own Google client.</b> Create a free OAuth client (Desktop app) in Google Cloud and paste its ID and secret here. Steps are in REMOTE_AUTOMATION.md in the app folder. The sign-in token is kept in your Mac Keychain.</li>
           </ul>
-          <p className="muted small">LinkedIn alerts: a job also found on the company's careers site uses that copy; the rest link to LinkedIn for you to apply there. To get more: on LinkedIn, search e.g. "mechanical engineering intern", set a place, and turn on the job alert (daily, by email).</p>
+          <p className="muted small">LinkedIn alerts: a job also found on the company's careers site uses that copy; the rest link to LinkedIn for you to apply there. To get more: on LinkedIn, search e.g. "{state.profile.field === 'mechanical' ? 'mechanical engineering intern' : state.profile.field ? searchTerms(state.profile.field, '').jobbank[0] : 'engineering intern'}", set a place, and turn on the job alert (daily, by email).</p>
         </More>
 
         <h3 style={{ marginTop: 20 }}>Job site login</h3>
@@ -147,19 +157,19 @@ export function SettingsPage({ state, reload, notify }: { state: AppState; reloa
             <li><b>Sign-in pages.</b> On any job site's sign-in form the app types the email and password and presses Sign In, once. If the site rejects it, the app stops trying there so the account cannot get locked.</li>
             <li><b>New accounts.</b> On a create-account form it fills the email, password and confirm-password. On Workday it can also press Create Account (see Auto-apply); on other sites you press the button.</li>
             <li><b>Where it is typed.</b> Only on a secure (https) page reached from a job you chose to pre-fill.</li>
-            <li><b>Then the form.</b> Once you are in, it fills each application page as it appears. Submit is always yours.</li>
+            <li><b>Then the form.</b> Once you are in, it fills each application page as it appears. Pre-fill never submits: Submit is yours. Auto-apply does press Submit, but only after you confirm it on the Jobs page.</li>
           </ul>
         </More>
       </Section>
 
-      <Section title="Auto-apply" hint="What the app may do for you while filling an application. Submit is always yours.">
+      <Section title="Auto-apply" hint="What the app may do for you while filling an application. Pre-fill never presses Submit; Auto-apply does, after you confirm it.">
         <label className="check small" style={{ alignItems: 'flex-start' }}>
           <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoCreate} onChange={e => save({ ...s, workdayAutoCreate: e.target.checked }, e.target.checked ? 'The app will press Create Account for you.' : 'You press Create Account yourself.')} />
           <span>Create accounts for me: accept the site's agreement or privacy statement and press <b>Create Account</b> (Workday and SuccessFactors). This accepts that employer's terms on your behalf each time. Left off, the app fills the form and you accept and press the button. Email verification links and robot checks are always yours.</span>
         </label>
         <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoContinue !== false} onChange={e => save({ ...s, workdayAutoContinue: e.target.checked }, e.target.checked ? 'The app will press Save and Continue between pages.' : 'You press Save and Continue yourself.')} />
-          <span>Press <b>Save and Continue</b> for me after each page is filled. It holds back when a required field is still empty, and it stops at the Review page: <b>Submit</b> is always yours.</span>
+          <span>Press <b>Save and Continue</b> for me after each page is filled. It holds back when a required field is still empty, and in Pre-fill it stops at the Review page: <b>Submit</b> is yours. (Auto-apply presses Submit itself, after you confirm.)</span>
         </label>
         <label className="rowx small" style={{ marginTop: 10, alignItems: 'center', flexWrap: 'nowrap' }}>
           <span>Auto-apply's Chrome:</span>

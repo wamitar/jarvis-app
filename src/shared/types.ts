@@ -1,3 +1,4 @@
+import type { FieldId, HomeRegion } from './fields'
 export type Region = 'ontario' | 'canada' | 'usa' | 'uk' | 'other'
 export type JobStatus = 'new' | 'saved' | 'tailored' | 'applied' | 'interview' | 'offer' | 'rejected' | 'hidden'
 export type BoardAts = 'greenhouse' | 'lever' | 'ashby' | 'workday' | 'amazon' | 'google' | 'apple' | 'eightfold' | 'oracle' | 'smartrecruiters' | 'jibe' | 'successfactors' | 'ukg' | 'bamboohr' | 'workable' | 'pinpoint' | 'icims' | 'jobvite' | 'recruitee' | 'breezy' | 'personio'
@@ -57,6 +58,9 @@ export interface Profile {
   address: string; city: string; province: string; postalCode: string; country: string
   linkedin: string; website: string; github: string
   school: string; degree: string; major: string; gpa: string; graduation: string
+  field: FieldId | ''          // what the candidate studies ('' = not chosen yet; refresh asks for it)
+  searchKeywords: string       // comma-separated extra title words to search for and keep
+  homeRegion: HomeRegion       // 'ontario': small companies count only in Ontario; 'canada': anywhere in Canada; 'none': large employers only
   citizenship: string
   citizenshipDates?: string   // when each citizenship was obtained, e.g. "Canada: 2005-03-14 (by birth); United States: 2005-03-14 (by birth)"
   workAuthCanada: string; workAuthUsa: string; workAuthUk: string
@@ -160,7 +164,7 @@ export const emptyResume = (): Resume => ({
 
 export const emptyProfile = (): Profile => ({
   firstName: '', lastName: '', email: '', phone: '', address: '', city: '', province: '', postalCode: '', country: 'Canada',
-  linkedin: '', website: '', github: '', school: '', degree: '', major: 'Mechanical Engineering', gpa: '',
+  linkedin: '', website: '', github: '', school: '', degree: '', major: '', field: '', searchKeywords: '', homeRegion: 'ontario', gpa: '',
   graduation: '', citizenship: '', citizenshipDates: '', workAuthCanada: '', workAuthUsa: '', workAuthUk: '', needsSponsorship: '', sponsorshipUsa: '', sponsorshipUk: '', availability: '',
   termLength: '', willingToRelocate: '', extra: '', moreProjects: [], moreSkills: '', answers: [],
   eeoGender: '', eeoHispanic: '', eeoRace: '', eeoVeteran: '', eeoDisability: ''

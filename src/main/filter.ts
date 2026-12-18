@@ -1,5 +1,6 @@
 import type { RawJob, Region } from '../shared/types'
 import { KNOWN, MOTORSPORT, US_DEFENSE } from './companies'
+import { isFieldId, parseKeywords, type FieldId, type HomeRegion } from '../shared/fields'
 
 const ONTARIO = /\b(ontario|toronto|ottawa|mississauga|brampton|hamilton|waterloo|kitchener|cambridge, on|london, on|markham|vaughan|oakville|burlington|oshawa|windsor, on|guelph|kingston, on|barrie|sudbury|thunder bay|st\.? catharines|niagara|richmond hill|ajax|pickering|whitby|milton, on|kanata|peterborough|sarnia|woodstock, on|alliston|ingersoll|aurora, on|newmarket|concord, on|etobicoke|scarborough|north york|stoney creek|brantford|chatham|belleville|cornwall, on|bolton, on|tiverton|chalk river|clarington|darlington|gta)\b|,\s*ON\b|\bON,\s*(CA|CAN|Canada)\b/i
 const CANADA = /\b(canada|quebec|québec|montreal|montréal|british columbia|vancouver|alberta|calgary|edmonton|manitoba|winnipeg|saskatchewan|saskatoon|regina|nova scotia|halifax|new brunswick|newfoundland|victoria, bc|burnaby|richmond, bc|laval|longueuil|mirabel|saint-laurent|dorval)\b|,\s*(QC|BC|AB|MB|SK|NS|NB|NL|PE)\b|\bCAN\b/i
@@ -137,8 +138,18 @@ export function usPersonOnly(text: string): string {
 export const NEEDS_SPONSOR = { canada: false, usa: false, uk: false, other: true }
 type SponsorCountry = keyof typeof NEEDS_SPONSOR
 const countryOf = (region: string): SponsorCountry | null => (region === 'ontario' || region === 'canada' ? 'canada' : region === 'usa' ? 'usa' : region === 'uk' ? 'uk' : region === 'other' ? 'other' : null)
-/** Loads the profile's term length and per-country sponsorship answers into the filter. */
-export function setRulesFromProfile(p: { termLength?: string; needsSponsorship?: string; sponsorshipUsa?: string; sponsorshipUk?: string }): void {
+/**
+ * Loads the profile's term length, per-country sponsorship answers, field, extra title words and home region into the filter.
+ * A caller that passes no field (the test scripts) gets the original mechanical rules; field '' (not chosen) matches only
+ * the extra title words, and refresh.ts refuses to run before that.
+ */
+export function setRulesFromProfile(p: { termLength?: string; needsSponsorship?: string; sponsorshipUsa?: string; sponsorshipUk?: string; field?: FieldId | ''; searchKeywords?: string; homeRegion?: HomeRegion }): void {
+  const field: FieldId | '' = p.field === undefined ? 'mechanical' : isFieldId(p.field) ? p.field : ''
+  ACTIVE.field = field
+  ACTIVE.keywords = p.searchKeywords || ''
+  ACTIVE.home = p.homeRegion === 'canada' || p.homeRegion === 'none' ? p.homeRegion : 'ontario'
+  ACTIVE.def = fieldDefFor(field, FIELD_LABELS[field || 'other'])
+  ACTIVE.kw = keywordRegex(parseKeywords(ACTIVE.keywords))
   setTermFromProfile(p.termLength || '')
   NEEDS_SPONSOR.canada = /^yes$/i.test(p.needsSponsorship || '')
   NEEDS_SPONSOR.usa = /^yes$/i.test(p.sponsorshipUsa || '')
@@ -206,6 +217,111 @@ const MECH_TITLE = /\b(mechanical|mechatronics?|meche|mech\.?\s+(eng|engineer|en
 const OFF_TITLE = /\b(software|firmware|data sci|data eng|data analy|machine learning|\bml\b|\bai\b|finance|financial|accounting|marketing|legal|recruit|talent|human resources|\bhr\b|sales|business|supply chain|procurement|communications|design (ux|ui)|ux|ui|graphic|security eng|it support|information technology|cyber|web|cloud|devops|backend|frontend|full.?stack|electrical|electronics|\basic\b|fpga|rf\b|digital design|analog|verification|chemist|biolog|clinical|regulatory|policy|tax|audit|payroll|pilot|nurs|phd|ph\.d|mba)\b/i
 const ME_BODY = /\b(mechanical|mechatronics|solidworks|catia|siemens nx|creo|autocad|ansys|gd&t|finite element|fea\b|cfd\b|machining|cnc|3d print|additive manufacturing|dfm|thermodynamics|heat transfer|fluid mechanics|aerodynamics?|composites?|carbon fib(re|er)|vehicle dynamics|suspension (design|geometry|kinematics)|wind tunnel|lap sim(ulation)?|formula student|fsae|formula sae|cae\b)\b/i
 
+// ---- Per-field rules. A definition says which titles are in the field (strong = clearly yes, keep = engineering-flavoured
+// or generic, needs the posting text), which are another discipline (off), and which words in a posting's text show it
+// is about the field (body). Mechanical engineering is the original rule set, moved here unchanged.
+interface FieldDef {
+  strong: RegExp; keep: RegExp; off: RegExp; body: RegExp; pooled?: RegExp; motorsport?: boolean
+  reasons: { keep: string; notField: string; linkedin: string; pooled: string; body: string; noBody: string }
+}
+const words = (s: string): RegExp => new RegExp(String.raw`\b(?:${s})\b`, 'i')
+const MECHANICAL_DEF: FieldDef = {
+  strong: MECH_TITLE, keep: ME_TITLE, off: OFF_TITLE, body: ME_BODY, pooled: POOLED, motorsport: true,
+  reasons: { keep: 'mechanical internship', notField: 'title is not engineering', linkedin: 'engineering internship from a LinkedIn alert',
+    pooled: 'pooled hardware internship at a large employer', body: 'engineering internship that mentions mechanical work', noBody: 'description does not mention mechanical work' }
+}
+// Disciplines and functions that are never another field's internship, used to build the off lists.
+const OFF_PEOPLE = String.raw`legal|recruit\w*|talent|human resources|\bhr\b|payroll|nurs\w*|pilot|phd|ph\.d|mba|graphic|ux|ui|policy`
+const OFF_TECH = String.raw`software|firmware|devops|backend|frontend|full.?stack|web|cloud|it support|information technology|cyber|machine learning|\bml\b|\bai\b|data sci\w*|data eng\w*|data analy\w*|security eng\w*|developer`
+const OFF_BUSINESS = String.raw`financ\w*|investment|banking|accounting|marketing|sales|business|supply chain|procurement|communications|tax|audit\w*`
+const OFF_ENG = String.raw`mechanical|mechatronics?|electrical|electronics|civil|chemical|biomedical|aerospace|hardware|manufacturing|engineer\w*|fpga|asic|robotics?`
+const OFF_SCIENCE = String.raw`chemist\w*|biolog\w*|clinical|regulatory`
+const def = (strong: string, keep: string, off: string, body: string): Omit<FieldDef, 'reasons'> => ({ strong: words(strong), keep: words(keep), off: words(off), body: words(body) })
+const FIELD_DEFS: Record<Exclude<FieldId, 'mechanical' | 'other'>, Omit<FieldDef, 'reasons'>> = {
+  finance: def(
+    String.raw`financ\w*|investment (?:bank\w*|analy\w*|manag\w*|research|advis\w*)|(?:corporate|commercial|retail|private) bank\w*|banker|treasury|equity research|capital markets?|asset management|private equity|venture capital|credit (?:analy\w*|risk)|market risk|risk (?:management|analy\w*)|fixed income|quant\w*|corporate development|m&a|mergers|fp&a|valuation|actuar\w*|hedge fund`,
+    String.raw`trading|trader|portfolio|equity|equities|wealth|credit|derivatives|insurance|bank\w*|analyst|associate|advis\w*|consult\w*|commerce|economic\w*|accounting|audit\w*`,
+    `${OFF_TECH}|${OFF_ENG}|marketing|legal|recruit\\w*|talent|human resources|\\bhr\\b|supply chain|procurement|communications|payroll|nurs\\w*|pilot|phd|ph\\.d|mba|graphic|ux|ui|${OFF_SCIENCE}`,
+    String.raw`financ\w*|investment|banking|valuation|financial model\w*|equity research|portfolio|trading|capital markets?|treasury|bloomberg|dcf|fp&a|credit analy\w*`),
+  accounting: def(
+    String.raw`accounting|accountant|accountancy|audit\w*|tax|taxation|bookkeep\w*|payroll|accounts (?:payable|receivable)|controller|cpa|assurance|financial reporting|forensic|general ledger|reconcil\w*`,
+    String.raw`financ\w*|financial|analyst|associate|summer|business|commerce|advis\w*|consult\w*|operations|compliance|treasury|fp&a`,
+    `${OFF_TECH}|${OFF_ENG}|marketing|sales|legal|recruit\\w*|talent|human resources|\\bhr\\b|supply chain|procurement|nurs\\w*|pilot|phd|ph\\.d|mba|graphic|ux|ui|${OFF_SCIENCE}`,
+    String.raw`accounting|audit\w*|gaap|ifrs|tax|reconcil\w*|bookkeep\w*|general ledger|financial statements?|payroll|cpa|quickbooks|accounts (?:payable|receivable)|month-end|journal entr\w*|excel|compliance`),
+  business: def(
+    String.raw`business|marketing|sales|consult\w*|strategy|human resources|\bhr\b|recruit\w*|talent|communications|brand\w*|product (?:management|marketing)|project (?:management|coordinator)|supply chain|procurement|commerce|entrepreneur\w*|account (?:manager|executive)|public relations|\bpr\b|social media|merchandis\w*|real estate|e-?commerce|logistics|sourcing`,
+    String.raw`financ\w*|accounting|economic\w*|analyst|associate|advis\w*|compliance|content|events|retail|admin\w*|growth|partnership\w*|people|customer\w*|operations|management|product|program`,
+    `${OFF_TECH.replace('|developer', '')}|developer|mechanical|mechatronics?|electrical|electronics|civil|chemical|biomedical|aerospace|hardware|engineer\\w*|fpga|asic|robotics?|pilot|nurs\\w*|phd|ph\\.d|mba|${OFF_SCIENCE}`,
+    String.raw`business|marketing|sales|strategy|stakeholder\w*|project management|market research|crm|go-to-market|brand\w*|account management|business development|financ\w*|accounting`),
+  economics: def(
+    String.raw`econom\w*|policy analy\w*|public policy|quantitative (?:research|analy\w*|finance)|market research|statistic\w*|actuar\w*|financ\w*|invest\w*|data analy\w*|business analy\w*|public sector`,
+    String.raw`consult\w*|strategy|trade|banking|analyst|analytics|government|commerce|business`,
+    `${OFF_TECH.replace('|data analy\\w*', '').replace('|data sci\\w*', '')}|${OFF_ENG}|marketing|sales|legal|recruit\\w*|talent|human resources|\\bhr\\b|supply chain|procurement|nurs\\w*|pilot|phd|ph\\.d|mba|graphic|ux|ui|${OFF_SCIENCE}`,
+    String.raw`econom\w*|policy|statistic\w*|regression|stata|econometric\w*|macro\w*|quantitative|forecasting|data analysis|financ\w*`),
+  data: def(
+    String.raw`data scien\w*|data analy\w*|data engineer\w*|data engineering|analytics|machine learning|\bml\b|\bai\b|artificial intelligence|statistic\w*|statistician|business intelligence|\bbi\b|quant\w*|nlp|computer vision|decision science|statistical model\w*|biostatistic\w*|mlops|deep learning|research scientist`,
+    String.raw`analyst|software|engineering|engineer|science|technology|python|associate`,
+    `${OFF_ENG.replace('|engineer\\w*', '').replace('|hardware', '')}|hardware|legal|recruit\\w*|talent|human resources|\\bhr\\b|sales|procurement|communications|graphic|ux|ui|nurs\\w*|pilot|phd|ph\\.d|mba|payroll|tax|audit\\w*|accounting|financ\\w*|${OFF_SCIENCE}|supply chain|marketing|data entry`,
+    String.raw`python|sql|machine learning|statistic\w*|pandas|tableau|power bi|data scien\w*|data analy\w*|analytics|\br\b|regression|spark|etl|visuali[sz]ation|a/b test\w*|tensorflow|pytorch|scikit|deep learning`),
+  software: def(
+    String.raw`software|firmware|developer|swe|programm\w*|full.?stack|back.?end|front.?end|web dev\w*|mobile (?:app\w*|dev\w*|eng\w*)|ios|android|devops|sre|site reliability|cloud (?:eng\w*|dev\w*|platform)|machine learning|\bml\b|\bai\b|deep learning|computer vision|nlp|data eng\w*|data sci\w*|security eng\w*|cyber\w*|embedded|qa (?:eng\w*|automation|analyst)|test automation|sdet|computer science|\bcs\b|blockchain`,
+    String.raw`engineering|engineer|platform|application\w*|api|technology|infrastructure|games?|information technology|\bit\b`,
+    `${OFF_BUSINESS.replace('|business', '').replace('|tax', '')}|business|tax|${OFF_PEOPLE.replace('|ux|ui', '').replace('|graphic', '')}|graphic|mechanical|mechatronics?|electrical|electronics|civil|chemical|biomedical|aerospace|manufacturing|hvac|structural|${OFF_SCIENCE}|fpga|asic|robotics?`,
+    String.raw`software|programming|python|java|javascript|typescript|c\+\+|react|backend|frontend|aws|sql|algorithms?|data structures|kubernetes|docker|devops|machine learning|developer\w*`),
+  electrical: def(
+    String.raw`electrical|electronics?|power (?:systems?|electronics|engineering|grid|generation|distribution)|embedded|firmware|fpga|asic|rf|analog|digital design|verification|vlsi|circuits?|pcb|hardware|semiconductor\w*|control systems?|controls? eng\w*|instrumentation|mechatronics?|signal processing|photonics?|telecom\w*|wireless|antenna\w*|microelectronics?|substation|protection and control|energy systems?`,
+    String.raw`utilities|transmission|battery|test eng\w*|engineering|engineer|technician|r&d|automation|robotics?|avionics|reliability|validation`,
+    `${OFF_BUSINESS}|${OFF_PEOPLE}|software|data sci\\w*|data analy\\w*|machine learning|\\bml\\b|\\bai\\b|web|cloud|devops|backend|frontend|full.?stack|mechanical|civil|chemical|biomedical|${OFF_SCIENCE}|structural`,
+    String.raw`electrical|circuits?|pcb|altium|cadence|simulink|embedded|microcontroller\w*|fpga|verilog|vhdl|\brf\b|oscilloscope\w*|labview|plc|schematic\w*|firmware|spice|semiconductor\w*|electronics?|power (?:systems?|electronics|electric\w*)|analog circuit\w*|digital (?:logic|design)|signal processing`),
+  computer: def(
+    String.raw`computer|software|firmware|developer|swe|programm\w*|full.?stack|back.?end|front.?end|embedded|fpga|asic|rf|vlsi|circuits?|pcb|hardware|semiconductor\w*|electrical|electronics?|digital design|verification|devops|sre|cloud|platform|machine learning|\bml\b|\bai\b|computer vision|nlp|data eng\w*|security eng\w*|cyber\w*|robotics?|mechatronics?|controls?|systems? (?:eng\w*|software)|qa|test automation|sdet|application\w*|\bcs\b|api|technology|information technology|\bit\b|network\w*|iot`,
+    String.raw`engineering|engineer|technical|analyst|research|r&d|product|systems|digital|science|test|design|automation|associate|summer`,
+    `${OFF_BUSINESS}|${OFF_PEOPLE}|mechanical|civil|chemical|biomedical|aerospace|manufacturing|hvac|structural|${OFF_SCIENCE}`,
+    String.raw`software|programming|python|java|c\+\+|embedded|firmware|fpga|verilog|vhdl|circuits?|pcb|microcontroller\w*|digital|analog|algorithms?|data structures|operating systems?|computer architecture|cloud|backend|frontend|machine learning|git|rtos|linux|hardware|electronics?`),
+  civil: def(
+    String.raw`civil|structural|structures? eng\w*|transportation|traffic|geotechnical|geo-?technical|geomatics|surveying|water (?:resources|treatment|supply|infrastructure)|wastewater|stormwater|environmental eng\w*|construction|municipal|highway|bridges?|hydraulic\w*|hydrolog\w*|urban planning|land development|site development|coastal|pavement|rail|transit|drainage|concrete|geoscience|structural steel`,
+    String.raw`water|environmental|infrastructure|planning|building|steel|architectur\w*|engineering|engineer|project|design|field|site|estimat\w*|inspect\w*|technician|energy|utilities|facilities`,
+    `${OFF_BUSINESS}|${OFF_PEOPLE}|software|firmware|data sci\\w*|data eng\\w*|data analy\\w*|machine learning|\\bml\\b|\\bai\\b|web|cloud|devops|backend|frontend|full.?stack|cyber|electrical|electronics|mechanical|mechatronics?|chemical|biomedical|aerospace|robotics?|fpga|asic|chemist\\w*|biolog\\w*|clinical`,
+    String.raw`civil|structural|geotechnical|concrete|structural steel|autocad|civil 3d|revit|infrastructure|construction|surveying|hydraulic\w*|stormwater|transportation engineering|bridges?|municipal|drainage|pavement|staad|etabs`),
+  chemical: def(
+    String.raw`chemical|process (?:eng\w*|safety|control|development|technolog\w*)|petrochem\w*|polymers?|refin\w*|pharmaceutical\w*|biochem\w*|bioprocess\w*|catalys\w*|chemist\w*|combustion|hydrogen|oil and gas|water treatment`,
+    String.raw`upstream|downstream|process|plant|laborator\w*|lab|materials?|environmental|energy|battery|engineering|engineer|technician|operations|quality|production|manufacturing|project|safety|r&d|summer`,
+    `${OFF_BUSINESS}|${OFF_PEOPLE}|${OFF_TECH}|mechanical|mechatronics?|electrical|electronics|civil|biomedical|aerospace|robotics?|fpga|asic`,
+    String.raw`chemical|reactor\w*|distillation|thermodynamics|mass transfer|heat transfer|unit operations|pfd|p&id|hysys|aspen|polymers?|catalyst\w*|petrochemical|refiner\w*|pharmaceutical\w*|chemistry|hazop|process engineering`),
+  biomedical: def(
+    String.raw`biomedical|biomedic\w*|bioengineering|biotech\w*|medical device\w*|medical (?:engineer\w*|technolog\w*|imaging)|clinical engineering|health ?care technolog\w*|life sciences?|pharma\w*|biolog\w*|biomechanic\w*|bioinformatic\w*|regulatory affairs|diagnostic\w*|genom\w*|neuro\w*|prosthe\w*|orthop\w*|therapeut\w*`,
+    String.raw`quality assurance|lab|laboratory|engineering|engineer|r&d|product development|design|quality|manufacturing|technician|test`,
+    `${OFF_BUSINESS}|legal|recruit\\w*|talent|human resources|\\bhr\\b|payroll|pilot|phd|ph\\.d|mba|graphic|ux|ui|software|devops|backend|frontend|full.?stack|web|cloud|cyber|mechanical|civil|electrical|aerospace|chemical|fpga|asic`,
+    String.raw`medical|clinical|biomedical|fda|iso 13485|medical devices?|patient\w*|healthcare|physiolog\w*|biomaterial\w*|tissue|diagnostic\w*|regulatory|biotech\w*|pharma\w*|biolog\w*`),
+  industrial: def(
+    String.raw`industrial|manufacturing eng\w*|supply chain|logistics|process improvement|continuous improvement|lean|six sigma|production (?:eng\w*|planning|control|scheduling)|procurement|warehouse|demand planning|ergonomic\w*|human factors|operations research|scheduling|inventory|sourcing|process eng\w*|productivity|systems eng\w*|project eng\w*|quality eng\w*|plant eng\w*|operations (?:eng\w*|analy\w*|improvement)`,
+    String.raw`quality|safety|methods|plant|planning|distribution|engineering|engineer|technician|project`,
+    `${OFF_PEOPLE}|software|firmware|data sci\\w*|machine learning|\\bml\\b|\\bai\\b|devops|backend|frontend|full.?stack|web|cloud|cyber|financ\\w*|investment|banking|accounting|marketing|sales|tax|audit\\w*|civil|electrical|electronics|chemical|biomedical|fpga|asic|${OFF_SCIENCE}|film|media`,
+    String.raw`lean|six sigma|supply chain|logistics|process improvement|simulation|operations research|inventory|production planning|manufacturing|time study|ergonom\w*|minitab|value stream|kaizen|warehouse|erp|sap`),
+  aerospace: {
+    strong: words(String.raw`aerospace|aeronautic\w*|aero|aerodynamics?|avionics|propulsion|flight|aircraft|spacecraft|satellite\w*|space|rocket\w*|launch|gnc|guidance|orbital|uav|drone\w*|airframe|(?<!data )structures?|structural|thermal|stress|composites?|wind tunnel|turbine\w*|mechanical|mechatronics?|robotics?`),
+    keep: new RegExp(ME_TITLE.source.replace('structures?|structural|', ''), 'i'), off: new RegExp(`${OFF_TITLE.source.slice(0, -3)}|data structures|data entry)\\b`, 'i'),
+    body: words(String.raw`aerospace|aeronautic\w*|aircraft|spacecraft|satellite\w*|rocket\w*|propulsion|avionics|flight|orbital|gnc|uav|airframe|aerodynamics?|cfd|fea|solidworks|catia|ansys|composites?|wind tunnel|gd&t|thermal|structural|mechanical|nx|matlab`)
+  }
+}
+const fieldDefFor = (field: FieldId | '', label: string): FieldDef => {
+  if (field === 'mechanical') return MECHANICAL_DEF
+  const d = field && field !== 'other' ? FIELD_DEFS[field] : { strong: /(?!)/, keep: /(?!)/, off: /(?!)/, body: /(?!)/ }
+  return { ...d, reasons: { keep: `${label} internship`, notField: `title is not in the ${label} field`, linkedin: `${label} internship from a LinkedIn alert`,
+    pooled: `pooled ${label} internship at a large employer`, body: `internship that mentions ${label} work`, noBody: `description does not mention ${label} work` } }
+}
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** Title words the user added: a title containing one is kept like a clear match for the field. */
+const keywordRegex = (kws: string[]): RegExp | null => kws.length ? new RegExp(String.raw`(?<![a-z0-9])(?:${kws.map(escapeRe).join('|')})(?![a-z0-9])`, 'i') : null
+
+// What is active. The default is the original (mechanical, Ontario) rules, which the test scripts rely on.
+const ACTIVE: { field: FieldId | ''; keywords: string; home: HomeRegion; def: FieldDef; kw: RegExp | null } = { field: 'mechanical', keywords: '', home: 'ontario', def: MECHANICAL_DEF, kw: null }
+const FIELD_LABELS: Record<string, string> = { mechanical: 'mechanical', electrical: 'electrical', computer: 'computer engineering', software: 'software', civil: 'civil', chemical: 'chemical', biomedical: 'biomedical', industrial: 'industrial', aerospace: 'aerospace', finance: 'finance', accounting: 'accounting', business: 'business', economics: 'economics', data: 'data', other: 'your field' }
+/** The field, extra title words and home region the filter and the search sources are using right now. */
+export const activeRules = (): { field: FieldId | ''; keywords: string; home: HomeRegion } => ({ field: ACTIVE.field, keywords: ACTIVE.keywords, home: ACTIVE.home })
+/** Whether a title could belong to the active field (clear or broad match, or an extra keyword); used to pre-filter long lists. */
+export const titleInField = (title: string): boolean => ACTIVE.def.strong.test(title) || ACTIVE.def.keep.test(title) || !!ACTIVE.kw?.test(title)
+
 export interface FilterVerdict { keep: boolean; region: Region; reason: string }
 
 /** Hard filter that runs before any AI call. needBody = keep is undecided until the description is fetched. */
@@ -219,29 +335,33 @@ export function checkJob(j: RawJob): FilterVerdict & { needBody?: boolean } {
   if ((raw === 'other' && !f1Abroad) || (vague && !(j.big || isAiLarge(j.company)))) return { keep: false, region: 'other', reason: 'outside Canada, the USA and the UK, or location unclear' }
   if (raw === 'uk' && !ukAllowed(j.company)) return { keep: false, region: 'uk', reason: 'UK job at a lesser-known employer' }
   const region: Region = vague ? 'usa' : raw
-  if (region !== 'ontario' && !j.big && !isAiLarge(j.company)) return { keep: false, region, reason: 'not a large employer outside Ontario' }
+  const small = !j.big && !isAiLarge(j.company)
+  if (ACTIVE.home === 'ontario') { if (region !== 'ontario' && small) return { keep: false, region, reason: 'not a large employer outside Ontario' } }
+  else if (ACTIVE.home === 'canada') { if (region !== 'ontario' && region !== 'canada' && small) return { keep: false, region, reason: 'not a large employer outside Canada' } }
+  else if (small) return { keep: false, region, reason: 'not a large employer' }
   if (region === 'usa' && US_DEFENSE.has(j.company)) return { keep: false, region, reason: 'U.S. defense employer (U.S. persons only)' }
   // A vague location is let through here and settled once the posting itself has been read (see refresh.ts).
   if (raw === 'usa' && !usAllowed(j.company, j.location)) return { keep: false, region, reason: 'lesser-known employer outside California, Texas, Florida and New York City' }
   const title = j.title
   if (!INTERN.test(title.replace(NOT_INTERN, ''))) return { keep: false, region, reason: 'not an internship or co-op' }
   if (/\b(phd|ph\.d\.?|doctoral|mba)\b/i.test(title)) return { keep: false, region, reason: 'graduate-degree role' }
-  const mechInTitle = MECH_TITLE.test(title)
-  if (!mechInTitle && OFF_TITLE.test(title)) return { keep: false, region, reason: 'different discipline' }
+  const fd = ACTIVE.def
+  const mechInTitle = fd.strong.test(title) || !!ACTIVE.kw?.test(title)   // "mechanical" in the original rule set
+  if (!mechInTitle && fd.off.test(title)) return { keep: false, region, reason: 'different discipline' }
   const tp = termProblem(title, '', j.company)
   if (tp) return { keep: false, region, reason: tp }
   // The U.S.-person and term-length rules need the posting text, so a posting without it is always read first.
   if (j.description) { const why = textProblem(title, j.description, region, j.company); if (why) return { keep: false, region, reason: why } }
   const needLoc = (vague && j.source === 'workday') || !j.description
-  if (mechInTitle) return { keep: true, region, reason: 'mechanical internship', needBody: needLoc || undefined }
+  if (mechInTitle) return { keep: true, region, reason: fd.reasons.keep, needBody: needLoc || undefined }
   // F1 teams title placements plainly ("Industrial Placement"), so their description decides instead.
-  if (!ME_TITLE.test(title) && !MOTORSPORT.has(j.company)) return { keep: false, region, reason: 'title is not engineering' }
+  if (!fd.keep.test(title) && !(fd.motorsport && MOTORSPORT.has(j.company))) return { keep: false, region, reason: fd.reasons.notField }
   // Engineering-flavoured title without "mechanical": needs the description to mention ME work.
   if (!j.description) return { keep: true, region, reason: 'needs description check', needBody: true }
   // A LinkedIn alert carries no posting text (LinkedIn is never opened), so an engineering title is enough there.
-  if (j.source === 'linkedin') return { keep: true, region, reason: 'engineering internship from a LinkedIn alert' }
-  if (POOLED.test(title) && KNOWN.has(j.company)) return { keep: true, region, reason: 'pooled hardware internship at a large employer', needBody: needLoc || undefined }
-  return ME_BODY.test(j.description)
-    ? { keep: true, region, reason: 'engineering internship that mentions mechanical work', needBody: needLoc || undefined }
-    : { keep: false, region, reason: 'description does not mention mechanical work' }
+  if (j.source === 'linkedin') return { keep: true, region, reason: fd.reasons.linkedin }
+  if (fd.pooled?.test(title) && KNOWN.has(j.company)) return { keep: true, region, reason: fd.reasons.pooled, needBody: needLoc || undefined }
+  return fd.body.test(j.description)
+    ? { keep: true, region, reason: fd.reasons.body, needBody: needLoc || undefined }
+    : { keep: false, region, reason: fd.reasons.noBody }
 }

@@ -4,6 +4,7 @@
 // In the USA, only the household names in KNOWN are kept everywhere. Every other employer's US jobs are
 // kept only in California, Texas, Florida and New York City (see checkJob in filter.ts).
 import type { Board } from '../shared/types'
+import type { FieldFamily } from '../shared/fields'
 
 const b = (company: string, ats: Board['ats'], id: string, big = true): Board => ({ company, ats, id, big })
 
@@ -156,3 +157,46 @@ export const BOARDS: Board[] = [
   { ...b('Ferrari', 'successfactors', 'jobs.ferrari.com'), defaultLocation: 'Maranello, Italy' },
   b('Aston Martin F1', 'pinpoint', 'astonmartinf1')
 ]
+
+/**
+ * Extra employers for friends outside mechanical/hardware, by field family. Each board was read live through the app's
+ * own readers (scripts/check-boards.ts) on 2026-12-04. The hardware family keeps using BOARDS alone.
+ */
+export const FIELD_BOARDS: Partial<Record<FieldFamily, Board[]>> = {
+  software: [
+    // Ashby
+    b('Wealthsimple', 'ashby', 'wealthsimple'), b('Cohere', 'ashby', 'cohere'), b('1Password', 'ashby', '1password'), b('Notion', 'ashby', 'notion'),
+    b('Ramp', 'ashby', 'ramp'), b('Sentry', 'ashby', 'sentry'), b('Snowflake', 'ashby', 'snowflake'), b('Hopper', 'ashby', 'hopper'),
+    b('Lightspeed', 'ashby', 'lightspeedhq'), b('Benevity', 'ashby', 'benevity'), b('Trulioo', 'ashby', 'trulioo'), b('KOHO', 'ashby', 'koho'),
+    // Greenhouse
+    b('Faire', 'greenhouse', 'faire'), b('Databricks', 'greenhouse', 'databricks'), b('Stripe', 'greenhouse', 'stripe'), b('Datadog', 'greenhouse', 'datadog'),
+    b('Figma', 'greenhouse', 'figma'), b('Cloudflare', 'greenhouse', 'cloudflare'), b('MongoDB', 'greenhouse', 'mongodb'), b('Okta', 'greenhouse', 'okta'),
+    b('Twilio', 'greenhouse', 'twilio'), b('Reddit', 'greenhouse', 'reddit'), b('Pinterest', 'greenhouse', 'pinterest'), b('Airbnb', 'greenhouse', 'airbnb'),
+    b('Lyft', 'greenhouse', 'lyft'), b('Dropbox', 'greenhouse', 'dropbox'), b('GitLab', 'greenhouse', 'gitlab'), b('Elastic', 'greenhouse', 'elastic'),
+    b('Instacart', 'greenhouse', 'instacart'), b('Roblox', 'greenhouse', 'roblox'), b('Duolingo', 'greenhouse', 'duolingo'), b('Asana', 'greenhouse', 'asana'),
+    b('Scale AI', 'greenhouse', 'scaleai'), b('D2L', 'greenhouse', 'd2l', false), b('Hootsuite', 'greenhouse', 'hootsuite', false),
+    // Lever
+    b('Wattpad', 'lever', 'wattpad', false), b('Wave', 'lever', 'waveapps', false)
+  ],
+  civil: [
+    b('AECOM', 'smartrecruiters', 'AECOM2'), b('Kiewit', 'successfactors', 'kiewitcareers.kiewit.com'), b('Black & Veatch', 'successfactors', 'careers.bv.com'),
+    b('EllisDon', 'workday', 'ellisdon|wd3|Ellis-Don', false), b('Parsons', 'workday', 'parsons|wd5|Search'), b('KBR', 'workday', 'kbr|wd5|KBR_Careers')
+  ],
+  business: [
+    // Canadian banks, insurers and professional firms
+    b('TD', 'workday', 'td|wd3|TD_Bank_Careers'), b('BMO', 'workday', 'bmo|wd3|External'), b('CIBC', 'workday', 'cibc|wd3|search'), b('CIBC', 'workday', 'cibc|wd3|campus'),
+    b('Manulife', 'workday', 'manulife|wd3|MFCJH_Jobs'), b('RBC', 'workday', 'rbc|wd3|RBCGlobal1'), b('RBC', 'workday', 'rbc|wd3|RBCEARLYTALENT1'),
+    b('Sun Life', 'workday', 'sunlife|wd3|Campus'), b('Sun Life', 'workday', 'sunlife|wd3|Experienced-Jobs'), b('Scotiabank', 'successfactors', 'jobs.scotiabank.com'),
+    b('Desjardins', 'workday', 'desjardins|wd10|desjardins'), b('PwC', 'workday', 'pwc|wd3|Global_Experienced_Careers'), b('Accenture', 'workday', 'accenture|wd103|AccentureCareers'),
+    b('Marsh McLennan', 'workday', 'mmc|wd1|MMC'),
+    // US banks, asset managers, exchanges and payments
+    b('JPMorgan Chase', 'oracle', 'jpmc.fa.oraclecloud.com|CX_1001'), b('Goldman Sachs', 'oracle', 'hdpc.fa.us2.oraclecloud.com|LateralHiring'),
+    b('BlackRock', 'workday', 'blackrock|wd1|BlackRock_Professional'), b('Morgan Stanley', 'workday', 'ms|wd5|External'), b('Citi', 'workday', 'citi|wd5|2'),
+    b('Capital One', 'workday', 'capitalone|wd12|Capital_One'), b('Mastercard', 'workday', 'mastercard|wd1|CorporateCareers'), b('Visa', 'workday', 'visa|wd5|visa'),
+    b('State Street', 'workday', 'statestreet|wd1|Global'), b('S&P Global', 'workday', 'spgi|wd5|SPGI_Careers'), b('Nasdaq', 'workday', 'nasdaq|wd1|Global_External_Site'),
+    b('Coinbase', 'greenhouse', 'coinbase'), b('Robinhood', 'greenhouse', 'robinhood'), b('Brex', 'greenhouse', 'brex'),
+    b('IMC Trading', 'greenhouse', 'imc'), b('Point72', 'greenhouse', 'point72'), b('Virtu Financial', 'greenhouse', 'virtu'),
+    // Consumer and real estate employers with business internships
+    b('Procter & Gamble', 'workday', 'pg|wd5|1000'), b('Coca-Cola', 'workday', 'coke|wd1|coca-cola-careers'), b('JLL', 'workday', 'jll|wd1|jllcareers')
+  ]
+}
