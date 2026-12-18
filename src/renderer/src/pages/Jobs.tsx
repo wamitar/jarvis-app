@@ -17,7 +17,7 @@ import type { FieldId } from '../../../shared/fields'
 import { blockedLinks } from './SettingsPage'
 
 import { SetupCard, setupMissing, SETUP_REASON, NO_AI_HELP } from '../components/SetupCard'
-const SITE_LABEL: Record<string, string> = { workday: 'Workday', successfactors: 'SuccessFactors', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', linkedin: 'LinkedIn alert' }
+const SITE_LABEL: Record<string, string> = { workday: 'Workday', successfactors: 'SuccessFactors', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', linkedin: 'LinkedIn alert', meta: 'Meta careers', ibm: 'IBM careers', email: 'Job alert emails' }
 const siteOf = (j: Job): string => (SITE_LABEL[j.source] ? j.source : 'other')
 const REGION_LABEL: Record<string, string> = { ontario: 'Ontario', canada: 'Canada', usa: 'USA', uk: 'UK', other: 'Other' }
 const scoreClass = (s: number | null): string => (s == null ? '' : s >= 75 ? ' hi' : s >= 50 ? ' mid' : ' lo')
@@ -66,16 +66,17 @@ export function JobsPage({ aiInfo, state, jobs, selected, setSelected, reload, n
     else if (show === 'saved' && j.status === 'new') return false
     else if (show === 'open' && ['applied', 'interview', 'offer', 'rejected'].includes(j.status)) return false
     if (region !== 'all' && j.region !== region) return false
+    if (state.settings.hideCanada && (j.region === 'ontario' || j.region === 'canada')) return false   // Settings: Hide jobs in Canada
     if (site !== 'all' && siteOf(j) !== site) return false
     if (bigTech && !isBigTech(j.company)) return false
     if (!noScores && minScore && (j.score ?? 0) < minScore) return false
     if (q && !`${j.title} ${j.company} ${j.location}`.toLowerCase().includes(q.toLowerCase())) return false
     return true
-  }).sort(noScores ? newest : () => 0), [jobs, q, region, site, show, minScore, noScores, hideFlagged, auto, bigTech])
+  }).sort(noScores ? newest : () => 0), [jobs, q, region, site, show, minScore, noScores, hideFlagged, auto, bigTech, state.settings.hideCanada])
   const current = jobs.find(j => j.id === selected) || null
   const filtered = !!q || show !== 'open' || region !== 'all' || site !== 'all' || minScore !== 0 || bigTech
   // Auto-apply takes every job under the current filters that has not been applied to, hidden, or flagged.
-  const autoTargets = visible.filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && !auto[j.id])
+  const autoTargets = visible.filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && !auto[j.id] && j.source !== 'email')
   const runAuto = async (): Promise<void> => {
     setConfirmAuto(false); setSummary(null)
     try {
@@ -203,7 +204,7 @@ function AddJob({ field, notify, done }: { field: FieldId | ''; notify: Toast; d
       <h3>Add a job from anywhere</h3>
       <p className="muted small" style={{ marginBottom: 8 }}>Paste a posting link. If the site blocks the app, also paste the posting text.</p>
       <More summary="Which sites can't be read?">
-        <p className="muted small" style={{ marginBottom: 8 }}>Works for LinkedIn, Indeed or a company site. Meta and Tesla do not allow apps to read their job sites. Browse them yourself and paste the posting link here: {blockedLinks(field).map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
+        <p className="muted small" style={{ marginBottom: 8 }}>Works for LinkedIn, Indeed or a company site. Tesla does not allow apps to read its job site. Browse it yourself and paste the posting link here: {blockedLinks(field).map(([name, link], i) => <span key={name}>{i > 0 && ' · '}<a onClick={() => window.api.openExternal(link)}>{name} internships</a></span>)}</p>
       </More>
       <div className="stack" style={{ marginTop: 8 }}>
         <input placeholder="https://…" value={url} onChange={e => setUrl(e.target.value)} />

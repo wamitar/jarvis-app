@@ -1,5 +1,6 @@
 // Large employers that run their own careers sites. Each reads a public search endpoint or page;
-// none of them needs a login. Meta and Tesla are absent: their sites refuse automated readers.
+// none of them needs a login. Meta is read through the GraphQL call its own jobs page makes (see fetchMeta). Tesla is absent:
+// its careers pages answer "Access Denied" to any automated browser (checked 2026-12-18, plain requests and headless Chrome).
 import type { Board, RawJob } from '../../shared/types'
 import { UA, getJson, htmlToText } from './util'
 import { searchTerms, type SearchTerms } from '../../shared/fields'
@@ -96,17 +97,37 @@ export async function fetchEightfold(b: Board): Promise<RawJob[]> {
   const polite = async <T>(url: string): Promise<T> => {
     try { return await getJson<T>(url) } catch (e) { if (!/^429/.test((e as Error).message)) throw e; await pause(8000); return getJson<T>(url) }
   }
-  for (const [n, q] of terms().amazon.entries()) {
-    if (n) await pause(2500)
+  // Microsoft's search answers 10 positions a page, Netflix's 50: each query is paged until a page adds nothing new,
+  // the results run out, or PAGES pages were read (the board has 60 s in all, and both sites throttle).
+  const PAGES = flavour === 'pcsx' ? 5 : 3
+  const t0 = Date.now()
+  const late = (): boolean => Date.now() - t0 > 42_000   // return what was read rather than run into the 60 s board limit
+  // Microsoft's postings are titled by team ("Product Design: Internship Opportunities..."), so for it the Intern experience-level
+  // filter does the selecting; the empty query lists every posting at that level (23 on 2026-12-18), so no other query is needed.
+  const queries = flavour === 'pcsx' ? [''] : [...new Set([...terms().amazon, 'intern', 'co-op'])].slice(0, 6)
+  for (const [n, q] of queries.entries()) {
+    if (late()) break
+    if (n) await pause(1200)
     interface Pos { id: number | string; name: string; locations?: string[]; location?: string; postedTs?: number; t_create?: number; job_description?: string
       positionUrl?: string; canonicalPositionUrl?: string }
-    let positions: Pos[]
-    if (flavour === 'pcsx') {
-      const d = await polite<{ data?: { positions?: Pos[] } }>(`https://${host}/api/pcsx/search?domain=${domain}&query=${encodeURIComponent(q)}&start=0`)
-      positions = d.data?.positions || []
-    } else {
-      const d = await polite<{ positions?: Pos[] }>(`https://${host}/api/apply/v2/jobs?domain=${domain}&query=${encodeURIComponent(q)}&start=0&num=50`)
-      positions = d.positions || []
+    let positions: Pos[] = []
+    let start = 0
+    for (let page = 0; page < PAGES; page++) {
+      if (page) await pause(1200)
+      if (late()) break
+      let got: Pos[]
+      let total = 0
+      if (flavour === 'pcsx') {
+        const d = await polite<{ data?: { positions?: Pos[]; count?: number } }>(`https://${host}/api/pcsx/search?domain=${domain}&query=${encodeURIComponent(q)}&filter_seniority=Intern&start=${start}`)
+        got = d.data?.positions || []; total = d.data?.count || 0
+      } else {
+        const d = await polite<{ positions?: Pos[]; count?: number }>(`https://${host}/api/apply/v2/jobs?domain=${domain}&query=${encodeURIComponent(q)}&start=${start}&num=50`)
+        got = d.positions || []; total = d.count || 0
+      }
+      const fresh = got.filter(g => !seen.has(String(g.id)) && !positions.some(x => String(x.id) === String(g.id)))
+      positions.push(...fresh)
+      start += got.length
+      if (!got.length || !fresh.length || (total && start >= total)) break
     }
     for (const p of positions) {
       const id = String(p.id)

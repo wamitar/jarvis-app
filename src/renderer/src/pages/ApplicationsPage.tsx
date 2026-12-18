@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AppState, RejectionCheck, ScheduledRun } from '../../../shared/api'
+import type { AppState, MailHighlightItem, RejectionCheck, ScheduledRun } from '../../../shared/api'
 import type { Activity, AutoApplyResult, Job, JobStatus, LiveJob, LiveRun } from '../../../shared/types'
 import { ai } from '../ai'
 import { errText } from '../App'
@@ -41,6 +41,10 @@ const took = (j: LiveJob): string => {
 const day = (iso: string): string => { const d = new Date(iso); return isNaN(d.getTime()) ? '' : d.toLocaleDateString() }
 const isCaptcha = (r?: AutoApplyResult): boolean => r?.outcome === 'flagged' && /^robot check\b/i.test(r.reason) // every robot-check / CAPTCHA flag starts this way
 
+const MAIL_LABEL: Record<MailHighlightItem['kind'], string> = { offer: 'Offer', interview: 'Interview', assessment: 'Assessment', recruiter: 'Recruiter', closed: 'Position closed' }
+const MAIL_RANK: Record<MailHighlightItem['kind'], number> = { offer: 0, interview: 1, assessment: 2, recruiter: 3, closed: 4 }
+const MAIL_PILL: Record<MailHighlightItem['kind'], string> = { offer: 'good', interview: 'accent', assessment: 'accent', recruiter: '', closed: '' }
+
 const ORDER: JobStatus[] = ['offer', 'interview', 'applied', 'tailored', 'saved', 'rejected']
 const DONE: JobStatus[] = ['applied', 'interview', 'offer', 'rejected']
 
@@ -59,6 +63,11 @@ export function ApplicationsPage({ state, jobs, activity, reload, openJob, gmail
   const [skipping, setSkipping] = useState('')
   const [sched, setSched] = useState<ScheduledRun | null>(null)
   const [, tick] = useState(0)
+  const [mail, setMail] = useState<MailHighlightItem[]>([])
+  useEffect(() => { window.api.getMailHighlights().then(setMail).catch(() => setMail([])) }, [state.lastRefresh])
+  const dismissMail = (id: string): void => { setMail(m => m.filter(x => x.id !== id)); void window.api.dismissMailHighlight(id) }
+  const mailRows = mail.filter(m => Date.now() - new Date(m.at).getTime() < 30 * 24 * 3600_000)
+    .sort((a, b) => MAIL_RANK[a.kind] - MAIL_RANK[b.kind] || b.at.localeCompare(a.at))
   useEffect(() => {
     window.api.getLiveRun().then(r => { setRun(r); if (r?.running) setTab('progress') })
     const a = window.api.onLiveRun(setRun)
@@ -145,6 +154,20 @@ export function ApplicationsPage({ state, jobs, activity, reload, openJob, gmail
           ))}</ul>}</div>}
         <p className="small">Emails already checked are remembered, so next time only new mail is read.</p>
       </div>}
+      {mailRows.length > 0 && <Section title="From your email" hint="Status emails found in your Gmail.">
+        <div className="runlist">{mailRows.map(m => (
+          <div key={m.id} className="runrow">
+            <span className={'pill ' + MAIL_PILL[m.kind]}>{MAIL_LABEL[m.kind]}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="ellipsis"><b>{m.company || m.from}</b>{m.company ? ` · ${m.from}` : ''}</div>
+              <div className="muted small ellipsis">{m.subject} · {when(m.at)}</div>
+            </div>
+            <span className="rowx">
+              {m.jobId && byId.has(m.jobId) && <button className="btn sm" onClick={() => openJob(m.jobId!)}>Open job</button>}
+              <button className="btn ghost sm" onClick={() => dismissMail(m.id)}>Dismiss</button>
+            </span>
+          </div>))}</div>
+      </Section>}
       <div className="tabs" role="tablist">
         {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} className={'tab' + (tab === id ? ' active' : '')} onClick={() => setTab(id)}>{label}{id === 'needs' && needs.length > 0 ? ` (${needs.length})` : ''}</button>)}
       </div>

@@ -49,6 +49,8 @@ export interface Api {
   resetUsage(): Promise<void>
   exportTracker(): Promise<{ path: string; rows: number } | null>   // asks where to save, writes the tracker as .xlsx (null when cancelled)                        // sets the tokens-used counter back to zero
   showAutoApplyShot(jobId: string): Promise<void>
+  getMailHighlights(): Promise<MailHighlightItem[]>   // status emails kept by the refresh (interview, offer, ...), not dismissed, last 30 days
+  dismissMailHighlight(id: string): Promise<void>
   checkRejections(): Promise<RejectionCheck>         // reads Gmail (read-only) for rejection emails and marks the matching tracked jobs Rejected
   onAutoApply(fn: (r: AutoApplyResult) => void): () => void
   onLiveRun(fn: (r: LiveRun) => void): () => void
@@ -69,10 +71,11 @@ export interface RejectionMatch { jobId: string; company: string; title: string;
 /** A rejection email the check could not tie to one tracked job (no such job, several possible jobs, or older than the application). */
 export interface RejectionUnmatched { company: string; subject: string; from: string; at: string; why: string }
 /** Result of "Check email for rejections". */
+export interface MailHighlightItem { id: string; kind: 'offer' | 'assessment' | 'interview' | 'closed' | 'recruiter'; from: string; subject: string; at: string; jobId: string | null; company: string }
 export interface RejectionCheck { searched: number; newEmails: number; rejections: number; marked: RejectionMatch[]; alreadyRejected: number; unmatched: RejectionUnmatched[] }
 
 /** Summary of one scheduled run (kv lastScheduledRun). */
 export interface ScheduledRun { startedAt: string; endedAt?: string; refresh?: { fetched: number; added: number; removed: number; errors: number }; scored?: number; targets?: number; applied?: number; flagged?: number; left?: number; error?: string; refreshError?: string; scoreError?: string; applyError?: string }
 
 export const CHANNELS = ['aiStatus', 'getState', 'importResume', 'chooseResumePdf', 'addDocuments', 'setDocumentKind', 'removeDocument', 'revealDocument', 'revealResumePdf', 'saveResume', 'saveProfile', 'saveSettings', 'listJobs', 'getJob', 'updateJob', 'refresh',
-  'score', 'rescore', 'setWorkdayLogin', 'clearWorkdayLogin', 'connectGmail', 'disconnectGmail', 'addJob', 'tailor', 'saveTailored', 'revealPdf', 'prefill', 'fillAgain', 'openExternal', 'getActivity', 'stopAll', 'autoApply', 'clearAutoApplyFlag', 'saveAnswers', 'clearAllAutoApplyFlags', 'getLiveRun', 'getScheduledRun', 'skipAutoApply', 'showAutoApplyShot', 'checkRejections', 'resetUsage', 'exportTracker'] as const
+  'score', 'rescore', 'setWorkdayLogin', 'clearWorkdayLogin', 'connectGmail', 'disconnectGmail', 'addJob', 'tailor', 'saveTailored', 'revealPdf', 'prefill', 'fillAgain', 'openExternal', 'getActivity', 'stopAll', 'autoApply', 'clearAutoApplyFlag', 'saveAnswers', 'clearAllAutoApplyFlags', 'getLiveRun', 'getScheduledRun', 'skipAutoApply', 'showAutoApplyShot', 'checkRejections', 'getMailHighlights', 'dismissMailHighlight', 'resetUsage', 'exportTracker'] as const

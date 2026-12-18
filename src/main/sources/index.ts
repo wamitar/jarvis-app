@@ -18,6 +18,7 @@ import { fetchAdzuna } from './adzuna'
 import { isStopping, checkStop } from '../activity'
 import { bambooHrDetail, fetchBambooHr, fetchSuccessFactors, fetchUkg, fetchWorkable, successFactorsDetail, workableDetail } from './canada'
 import { eightfoldDetail, fetchAmazon, fetchApple, fetchEightfold, fetchGoogle, fetchJibe, fetchOracle, fetchSmartRecruiters, oracleDetail, smartRecruitersDetail } from './bigtech'
+import { fetchIbm, fetchMeta } from './meta-ibm'
 import { pool, RateLimited, withTimeout } from './util'
 
 // Longest one company's job board may take before it is skipped for this refresh.
@@ -28,7 +29,8 @@ export interface FetchOutcome { jobs: RawJob[]; errors: string[] }
 
 const FETCHERS: Record<Board['ats'], (b: Board) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby, workday: fetchWorkday,
-  amazon: fetchAmazon, google: fetchGoogle, apple: fetchApple, eightfold: fetchEightfold, oracle: fetchOracle, smartrecruiters: fetchSmartRecruiters, jibe: fetchJibe,
+  amazon: fetchAmazon, google: fetchGoogle, apple: fetchApple, eightfold: fetchEightfold, oracle: fetchOracle, smartrecruiters: fetchSmartRecruiters,
+  jibe: fetchJibe, meta: fetchMeta, ibm: fetchIbm,
   successfactors: fetchSuccessFactors, ukg: fetchUkg, bamboohr: fetchBambooHr, workable: fetchWorkable, pinpoint: fetchPinpoint,
   icims: fetchIcims, jobvite: fetchJobvite, recruitee: fetchRecruitee, breezy: fetchBreezy, personio: fetchPersonio
 }

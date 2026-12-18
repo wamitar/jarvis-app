@@ -11,6 +11,7 @@ import { ldJobPosting } from '../src/main/sources/icims.ts'
 import { parseRecruitee } from '../src/main/sources/recruitee.ts'
 import { parseBreezy } from '../src/main/sources/breezy.ts'
 import { parsePersonio } from '../src/main/sources/personio.ts'
+import { parseMeta, parseIbm } from '../src/main/sources/meta-ibm.ts'
 
 let bad = 0
 const check = (name: string, got: unknown, want: unknown): void => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` -> got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`) }
@@ -134,6 +135,31 @@ reply = u => u.includes('.de/') ? { status: 404 } : { status: 200, body: fx('per
 check('fetch ok: personio falls back to .com', (await fetchPersonio(bd('personio', 'hako-gmbh'))).length, 2)
 reply = () => ({ status: 200, body: fx('recruitee.json') })
 check('fetch ok: recruitee', (await fetchRecruitee(bd('recruitee', 'bunq'))).length, 3)
+
+// Meta (GraphQL job_search) and IBM (search/api/v2): trimmed samples of the live answers, 2026-12-18
+const meta = parseMeta({ data: { job_search: [
+  { id: '1763344164969127', title: 'Structural Design Engineer - FEA (Intern)', locations: ['Sunnyvale, CA', 'Redmond, WA'], teams: ['AR/VR', 'Internship - Engineering, Tech & Design'], sub_teams: ['Engineering', 'Hardware'] },
+  { id: '2271558583687956', title: 'Optical Engineering Intern - Camera', locations: ['Sunnyvale, CA'], teams: ['AR/VR'], sub_teams: ['Hardware'] },
+  { id: '777', title: 'Mechanical Design Engineer', locations: ['Menlo Park, CA'], teams: ['Infrastructure'], sub_teams: [] },
+  { id: '888', title: 'Data Center Technician', locations: ['Fort Worth, TX'], teams: ['Internship - Data Centers'], sub_teams: [] },
+  { title: 'No id', locations: [] }
+] } }, { ...b('metacareers.com'), ats: 'meta' as const })
+check('meta: keeps student roles only (title or Internship team)', meta.map(j => j.id), ['meta:meta:1763344164969127', 'meta:meta:2271558583687956', 'meta:meta:888'])
+check('meta: location joined', meta[0].location, 'Sunnyvale, CA / Redmond, WA')
+check('meta: url', meta[0].url, 'https://www.metacareers.com/jobs/1763344164969127')
+check('meta: teams stand in for the description', meta[0].description, 'Teams: AR/VR, Internship - Engineering, Tech & Design\nSub-teams: Engineering, Hardware')
+check('meta: source', meta[0].source, 'meta')
+check('ibm: source', parseIbm({ hits: { hits: [{ _source: { url: 'https://careers.ibm.com/careers/JobDetail?jobId=9', title: 'X Intern' } }] } }, { ...b('ibm.com'), ats: 'ibm' as const })[0].source, 'ibm')
+check('meta: empty answer', parseMeta({}, { ...b('x'), ats: 'meta' as const }).length, 0)
+const ibm = parseIbm({ hits: { hits: [
+  { _id: 'a', _source: { url: 'https://careers.ibm.com/careers/JobDetail?jobId=129790', title: 'Procurement Intern: 2027', description: 'A motivated student.', field_keyword_08: 'Enterprise Operations', field_keyword_17: 'Hybrid', field_keyword_18: 'Internship', field_keyword_19: 'Research Triangle Park, US' } },
+  { _id: 'b', _source: { url: 'https://careers.ibm.com/careers/JobDetail?jobId=5', title: 'Senior Developer', field_keyword_18: 'Professional' } },
+  { _id: 'c', _source: { url: 'https://careers.ibm.com/careers/JobDetail?jobId=6', title: 'Associate Engineer', field_keyword_18: 'Internship' } },
+  { _id: 'd', _source: { url: 'https://careers.ibm.com/careers/search', title: 'Intern landing page' } }
+] } }, { ...b('ibm.com'), ats: 'ibm' as const })
+check('ibm: ids (non-student and id-less rows dropped)', ibm.map(j => j.id), ['ibm:ibm:129790', 'ibm:ibm:6'])
+check('ibm: location', ibm[0].location, 'Research Triangle Park, US')
+check('ibm: description holds the category', /Category: Enterprise Operations/.test(ibm[0].description), true)
 
 console.log(bad ? `\n${bad} FAILED` : '\nall ok')
 process.exit(bad ? 1 : 0)

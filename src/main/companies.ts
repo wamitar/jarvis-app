@@ -16,7 +16,7 @@ export const KNOWN = new Set([
   'Boeing', 'Northrop Grumman', 'RTX (Collins, Pratt & Whitney, Raytheon)', 'GE Aerospace', 'GE Vernova', 'GE HealthCare', 'L3Harris',
   'General Motors', 'Ford', 'Honeywell', 'Bosch', 'Caterpillar', '3M', 'Medtronic', 'Shell', 'Chevron', 'Bombardier', 'Magna',
   // Global engineering names with large UK sites; their UK internships are kept too (UK jobs need a KNOWN employer)
-  'Rolls-Royce', 'Airbus', 'Cummins', 'ABB', 'Stryker', 'KLA', 'Analog Devices', 'Hitachi', 'Thales',
+  'Rolls-Royce', 'Airbus', 'Cummins', 'ABB', 'Stryker', 'KLA', 'Analog Devices', 'Hitachi', 'Thales', 'IBM',
   // Well-known engineering employers that the SimplifyJobs list brings in (added 2026-11-22)
   'Texas Instruments', 'Rockwell Automation', 'Garmin', 'Hewlett Packard Enterprise', 'Keysight', 'onsemi', 'Toyota',
   'Toyota Research Institute', 'Bose', 'GlobalFoundries', 'Westinghouse', 'Procter & Gamble', 'Philips', 'ASML',
@@ -84,10 +84,10 @@ export const BOARDS: Board[] = [
   b('Motorola Solutions', 'workday', 'motorolasolutions|wd5|Careers'), b('Ciena', 'workday', 'ciena|wd5|Careers'),
   b('Edwards Lifesciences', 'workday', 'edwards|wd5|EdwardsCareers'), b('Illumina', 'workday', 'illumina|wd1|illumina-careers'),
   b('DuPont', 'workday', 'dupont|wd5|Jobs'), b('Shell', 'workday', 'shell|wd3|ShellCareers'), b('Chevron', 'workday', 'chevron|wd5|jobs'),
-  // Big tech with their own careers sites (Meta and Tesla refuse automated readers, so they are not here)
-  b('Amazon', 'amazon', 'amazon'), b('AMD', 'jibe', 'careers.amd.com'), b('Apple', 'apple', 'apple'), b('Google', 'google', 'google'),
+  // Big tech with their own careers sites (Tesla answers Access Denied to every automated reader, so it is not here; Meta and IBM use their own search calls, see meta-ibm.ts)
+  b('Amazon', 'amazon', 'amazon'), b('Meta', 'meta', 'metacareers.com'), b('IBM', 'ibm', 'ibm.com'), b('AMD', 'jibe', 'careers.amd.com'), b('Apple', 'apple', 'apple'), b('Google', 'google', 'google'),
   b('Microsoft', 'eightfold', 'apply.careers.microsoft.com|microsoft.com|pcsx'), b('Netflix', 'eightfold', 'explore.jobs.netflix.net|netflix.com|v2'),
-  b('Ford', 'oracle', 'efds.fa.em5.oraclecloud.com|CX_1'), b('Honeywell', 'oracle', 'ibqbjb.fa.ocs.oraclecloud.com|CX_1'), b('Bosch', 'smartrecruiters', 'BoschGroup'),
+  b('Ford', 'oracle', 'efds.fa.em5.oraclecloud.com|CX_1'), b('Honeywell', 'oracle', 'ibqbjb.fa.ocs.oraclecloud.com|CX_1'), b('Texas Instruments', 'oracle', 'edbz.fa.us2.oraclecloud.com|CX'), b('Toyota', 'workday', 'toyota|wd503|TMNA'), b('Bosch', 'smartrecruiters', 'BoschGroup'),
   // AI labs and more large hardware employers
   b('OpenAI', 'ashby', 'openai'), b('Anthropic', 'greenhouse', 'anthropic'), b('Cerebras', 'ashby', 'cerebras'),
   // xAI: its Greenhouse board (xai) was taken down (API and page 404 on 2026-12-02) and no other public board was found, so it is not read.

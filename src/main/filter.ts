@@ -211,7 +211,7 @@ function regionOne(loc: string): Region | 'unknown' {
 const INTERN = /\b(intern|interns|internship|internships|co-?op|student|summer (20\d\d|term|analyst|associate)|pey|stagiaire|apprentice|placement|placements)\b/i
 export const isInternTitle = (title: string): boolean => INTERN.test(title.replace(NOT_INTERN, ''))
 const NOT_INTERN = /\b(manager of interns|internal|international)\b/i
-const ME_TITLE = /\b(mechanical|mechatronics?|manufacturing|thermal|thermo|fluids?|structures?|structural|propulsion|aerospace|aeronautical|robotics?|hardware|design eng|product design|test eng|materials?|quality eng|process eng|industrial eng|automation|tooling|cad|mechanisms?|vehicle|powertrain|chassis|battery|hvac|reliability|systems eng|production eng|build eng|integration|launch|avionics mech|nuclear|energy|equipment|aero|aerodynamics?|aerodynamicist|composites?|vehicle dynamics|race eng|performance eng|trackside|suspension|gearbox|drivetrain|wind tunnel|facilities eng|r&d|research and development|product development|engineering)\b/i
+const ME_TITLE = /\b(mechanical|mechatronics?|manufacturing|thermal\w*|thermo|fluids?|structures?|structural|propulsion|aerospace|aeronautical|robotics?|hardware|design eng\w*|product design|test eng\w*|materials?|quality eng\w*|process eng\w*|industrial eng\w*|automation|tooling|cad|mechanisms?|vehicle|powertrain|chassis|battery|hvac|reliability|systems eng\w*|production eng\w*|build eng\w*|integration|launch|avionics mech|nuclear|energy|equipment|aero|aerodynamics?|aerodynamicist|composites?|vehicle dynamics|race eng|performance eng|trackside|suspension|gearbox|drivetrain|wind tunnel|facilities eng\w*|r&d|research and development|product development|engineering|cfd|fea|cooling|heat|acoustics?)\b/i
 // "Mechanical" and its common abbreviations: "Mech Eng", "Mech. Engineering", "Mechanical Eng", "MechE", "Mech Design/Engineer".
 const MECH_TITLE = /\b(mechanical|mechatronics?|meche|mech\.?\s+(eng|engineer|engineering|design))\b/i
 const OFF_TITLE = /\b(software|firmware|data sci|data eng|data analy|machine learning|\bml\b|\bai\b|finance|financial|accounting|marketing|legal|recruit|talent|human resources|\bhr\b|sales|business|supply chain|procurement|communications|design (ux|ui)|ux|ui|graphic|security eng|it support|information technology|cyber|web|cloud|devops|backend|frontend|full.?stack|electrical|electronics|\basic\b|fpga|rf\b|digital design|analog|verification|chemist|biolog|clinical|regulatory|policy|tax|audit|payroll|pilot|nurs|phd|ph\.d|mba)\b/i
@@ -322,6 +322,19 @@ export const activeRules = (): { field: FieldId | ''; keywords: string; home: Ho
 /** Whether a title could belong to the active field (clear or broad match, or an extra keyword); used to pre-filter long lists. */
 export const titleInField = (title: string): boolean => ACTIVE.def.strong.test(title) || ACTIVE.def.keep.test(title) || !!ACTIVE.kw?.test(title)
 
+const SOFT_OFF = /\b(ai|ml|machine learning|data sci\w*|data eng\w*|data analy\w*|cloud)\b/i
+const SOFT_OFF_ALL = new RegExp(SOFT_OFF.source, 'gi')
+const SOFT_OFF_FIELDS = new Set<string>(['mechanical', 'aerospace'])
+const HARDWARE_WORDS = /\b(thermal\w*|thermo\w*|fluids?|cfd|cooling|heat|structures?|structural|propulsion|manufacturing|robotics?|hardware|product design|mechanical|mechanisms?|materials?|reliability|test eng\w*)\b/i
+// Nothing but intern/season/year/filler words: "2027 Summer Internship", "Summer Intern Program - Multiple Engineering Teams".
+const GENERIC_INTERN = /^(?:\W|\b(?:summer|fall|winter|spring|20\d\d|interns?|internships?|co-?ops?|students?|programs?|undergrad\w*|university|campus|early career|multiple|teams?|r&d|all|various|general|application|applications|opportunit\w*|at|the|for|and)\b)+$/i
+
+/** The Settings option "Hide jobs in Canada": when on, no job in Ontario or elsewhere in Canada is kept. Off unless a caller turns it on. */
+const HIDE = { canada: false }
+export const HIDE_CANADA_REASON = 'job in Canada (hidden in Settings)'
+export function setHideCanada(on: boolean): void { HIDE.canada = !!on }
+export const hidingCanada = (): boolean => HIDE.canada
+
 export interface FilterVerdict { keep: boolean; region: Region; reason: string }
 
 /** Hard filter that runs before any AI call. needBody = keep is undecided until the description is fetched. */
@@ -335,6 +348,7 @@ export function checkJob(j: RawJob): FilterVerdict & { needBody?: boolean } {
   if ((raw === 'other' && !f1Abroad) || (vague && !(j.big || isAiLarge(j.company)))) return { keep: false, region: 'other', reason: 'outside Canada, the USA and the UK, or location unclear' }
   if (raw === 'uk' && !ukAllowed(j.company)) return { keep: false, region: 'uk', reason: 'UK job at a lesser-known employer' }
   const region: Region = vague ? 'usa' : raw
+  if (HIDE.canada && (region === 'ontario' || region === 'canada')) return { keep: false, region, reason: HIDE_CANADA_REASON }
   const small = !j.big && !isAiLarge(j.company)
   if (ACTIVE.home === 'ontario') { if (region !== 'ontario' && small) return { keep: false, region, reason: 'not a large employer outside Ontario' } }
   else if (ACTIVE.home === 'canada') { if (region !== 'ontario' && region !== 'canada' && small) return { keep: false, region, reason: 'not a large employer outside Canada' } }
@@ -347,7 +361,11 @@ export function checkJob(j: RawJob): FilterVerdict & { needBody?: boolean } {
   if (/\b(phd|ph\.d\.?|doctoral|mba)\b/i.test(title)) return { keep: false, region, reason: 'graduate-degree role' }
   const fd = ACTIVE.def
   const mechInTitle = fd.strong.test(title) || !!ACTIVE.kw?.test(title)   // "mechanical" in the original rule set
-  if (!mechInTitle && fd.off.test(title)) return { keep: false, region, reason: 'different discipline' }
+  // "AI", "ML", "data" and "cloud" in a title do not make a hardware, thermal or mechanical role another discipline
+  // ("Hardware Applications Engineering Intern, Physical AI", "Surrogate Modeling Intern, AI Thermals, Fluids and Materials").
+  // Such a title goes on to the description check; software, electrical, ASIC and the like still drop it here.
+  const softOffOnly = !mechInTitle && SOFT_OFF_FIELDS.has(ACTIVE.field) && SOFT_OFF.test(title) && !fd.off.test(title.replace(SOFT_OFF_ALL, ' ')) && HARDWARE_WORDS.test(title)
+  if (!mechInTitle && fd.off.test(title) && !softOffOnly) return { keep: false, region, reason: 'different discipline' }
   const tp = termProblem(title, '', j.company)
   if (tp) return { keep: false, region, reason: tp }
   // The U.S.-person and term-length rules need the posting text, so a posting without it is always read first.
@@ -355,7 +373,10 @@ export function checkJob(j: RawJob): FilterVerdict & { needBody?: boolean } {
   const needLoc = (vague && j.source === 'workday') || !j.description
   if (mechInTitle) return { keep: true, region, reason: fd.reasons.keep, needBody: needLoc || undefined }
   // F1 teams title placements plainly ("Industrial Placement"), so their description decides instead.
-  if (!fd.keep.test(title) && !(fd.motorsport && MOTORSPORT.has(j.company))) return { keep: false, region, reason: fd.reasons.notField }
+  // A generic title at a known employer ("2027 Summer Internship", "Summer Intern - Multiple Engineering Teams") says nothing
+  // about the work, so the description decides.
+  const generic = (j.big || KNOWN.has(j.company) || isAiLarge(j.company)) && GENERIC_INTERN.test(title)
+  if (!fd.keep.test(title) && !generic && !(fd.motorsport && MOTORSPORT.has(j.company))) return { keep: false, region, reason: fd.reasons.notField }
   // Engineering-flavoured title without "mechanical": needs the description to mention ME work.
   if (!j.description) return { keep: true, region, reason: 'needs description check', needBody: true }
   // A LinkedIn alert carries no posting text (LinkedIn is never opened), so an engineering title is enough there.

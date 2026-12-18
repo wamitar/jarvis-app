@@ -2,12 +2,14 @@ import type { Board, Coverage, Job, RawJob, RefreshProgress, RefreshResult, Sett
 import { emptyResume } from '../shared/types'
 import { FIELD_REQUIRED, loadProfile } from './profile'
 import * as db from './db'
-import { checkJob, isInternTitle, regionOf, setRulesFromProfile, textProblem, ukAllowed, usAllowed } from './filter'
+import { checkJob, isInternTitle, regionOf, setHideCanada, setRulesFromProfile, textProblem, ukAllowed, usAllowed } from './filter'
 import { allBoards, fetchAll, fetchDetail, FETCHERS_FOR_TEST, setDiscoveredBoards } from './sources'
 import { canonicalCompany, isBigEmployer } from './sources/simplify'
 import { boardKey, discoverFromUrls, isGoneError, isStaffing, nameKey, updateStrikes, type Strikes } from './sources/discover'
 import { classifyCompanies, loadCompanySizes } from './sources/company-size'
 import { fetchLinkedInAlerts, MAX_ALERT_AGE_DAYS } from './mail/linkedin-alerts'
+import { fetchJobAlertEmails } from './mail/job-alerts'
+import { readStatusMails, type MailHighlight } from './mail/status'
 import { resolvePending } from './sources/linkedin-resolve'
 import { recheckOpenJobs } from './sources/recheck'
 import * as gmail from './mail/gmail'
@@ -100,6 +102,7 @@ export async function refreshJobs(settings: Settings, progress: (p: RefreshProgr
   // The search follows the field, so it is never guessed: no field, no refresh.
   if (!profile.field) throw new Error(FIELD_REQUIRED)
   setRulesFromProfile(profile)
+  setHideCanada(!!settings.hideCanada)   // new jobs in Canada are not added while the option is on (stored ones are only hidden in the list)
   loadCompanySizes()
   // A discovered board is large when the app now counts its employer as large (KNOWN, curated, or judged by the AI).
   setDiscoveredBoards(db.kvGet<Board[]>('discoveredBoards', []).map(b => ({ ...b, big: b.big || isBigEmployer(b.company) })))
@@ -155,6 +158,28 @@ export async function refreshJobs(settings: Settings, progress: (p: RefreshProgr
       }
     } catch (e) { errors.push(`LinkedIn alerts: ${(e as Error).message}`) }
   }
+  // Other job alert emails (SuccessFactors jobs2web, Phenom, Glassdoor, Indeed) and application status emails: same
+  // safeguards as the LinkedIn step (time cap, max age, remembered message ids, errors listed, never fatal).
+  let commitJobAlerts: (() => void) | null = null
+  if (settings.useLinkedInAlerts !== false && gmail.connected()) {
+    progress({ stage: 'Fetching', detail: 'Job alert emails (Gmail)', done: 0, total: 1 })
+    try {
+      const since = db.kvGet<string | null>('jobAlertsRead', null)
+      const startedAt = new Date().toISOString()
+      const seenList = db.kvGet<string[]>('jobAlertSeenMsgs', [])
+      const r = await withTimeout(fetchJobAlertEmails([...jobs, ...db.listJobs()], since ? Date.parse(since) - 86400_000 : null, {
+        seen: new Set(seenList), stop: isStopping, budgetMs: 180_000,
+        progress: (d, n) => progress({ stage: 'Fetching', detail: `Job alert emails (Gmail) ${d}/${n}`, done: d, total: n })
+      }), 240_000, 'Job alert emails')
+      jobs.push(...r.jobs)
+      if (r.capped) errors.push('Job alert emails: more than 1500 alert emails; the oldest were not read')
+      commitJobAlerts = () => {
+        db.kvSet('jobAlertSeenMsgs', [...seenList, ...r.processed].slice(-20000))
+        if (r.complete) db.kvSet('jobAlertsRead', startedAt)
+        else errors.push(`Job alert emails: read ${r.mails} mails so far, the rest is read next refresh`)
+      }
+    } catch (e) { errors.push(`Job alert emails: ${(e as Error).message}`) }
+  }
   result.fetched = jobs.length
   result.errors = errors
 
@@ -191,6 +216,30 @@ export async function refreshJobs(settings: Settings, progress: (p: RefreshProgr
   result.passed = direct.length
   for (const { j, region } of direct) if (db.insertJob(j, region)) result.added++
   commitLinkedIn?.()
+  commitJobAlerts?.()
+  // Application status emails: confirmations mark the matching stored job Applied; interview, assessment, offer, recruiter
+  // and "position closed" mails are kept in 'mailHighlights' for the UI. Rejections are read by rejections.ts.
+  if (gmail.connected()) {
+    try {
+      const since = db.kvGet<string | null>('statusMailsRead', null)
+      const startedAt = new Date().toISOString()
+      const seenList = db.kvGet<string[]>('statusSeenMsgs', [])
+      const r = await withTimeout(readStatusMails(db.listJobs(), since ? Date.parse(since) - 86400_000 : null, { seen: new Set(seenList), stop: isStopping, budgetMs: 120_000 }), 180_000, 'Status emails')
+      for (const a of r.applied) {
+        const j = db.getJob(a.jobId)
+        if (!j || !['new', 'saved', 'tailored'].includes(j.status)) continue
+        db.updateJob(a.jobId, { status: 'applied', notes: j.notes ? `${j.notes}\n${a.note}` : a.note })
+      }
+      if (r.highlights.length) {
+        const have = db.kvGet<MailHighlight[]>('mailHighlights', [])
+        const ids = new Set(have.map(h => h.id))
+        db.kvSet('mailHighlights', [...r.highlights.filter(h => !ids.has(h.id)), ...have].sort((x, y) => y.at.localeCompare(x.at)).slice(0, 200))
+      }
+      db.kvSet('statusSeenMsgs', [...seenList, ...r.processed].slice(-20000))
+      if (r.complete) db.kvSet('statusMailsRead', startedAt)
+      else result.errors.push(`Status emails: read ${r.mails} mails so far, the rest is read next refresh`)
+    } catch (e) { result.errors.push(`Status emails: ${(e as Error).message}`) }
+  }
 
   // LinkedIn-alert jobs: found on the employer's own site (the AI searches the web), so they carry the full posting
   // and can be auto-applied there. At most 40 per refresh; a miss is tried again after three days.

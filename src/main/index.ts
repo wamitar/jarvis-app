@@ -17,6 +17,7 @@ import { aiFound, aiName, aiStatus, askJson, resetUsage, setProvider, setUsageLi
 import * as keychain from './keychain'
 import * as gmail from './mail/gmail'
 import { checkRejections } from './mail/rejections'
+import type { MailHighlight } from './mail/status'
 import { exportTracker } from './export'
 import { normalizeResume, pdfToText, structureResume } from './resume/parse'
 import { tailorResume, shortenResume, findInventions, bankOf } from './resume/tailor'
@@ -28,7 +29,7 @@ import { loadProfile } from './profile'
 import { allBoards, setDiscoveredBoards } from './sources'
 import { UA, htmlToText, siteFetch } from './sources/util'
 import { canonicalCompany } from './sources/simplify'
-import { regionOf, setRulesFromProfile, textProblem } from './filter'
+import { regionOf, setHideCanada, setRulesFromProfile, textProblem } from './filter'
 import { closeBrowser, fillAgain, prefill, stopWatching, useDocuments, type WorkdayHooks } from './apply/prefill'
 import { addDocuments, removeDocumentFile } from './docs'
 import { runAutoApply, skipCurrent } from './apply/autoapply'
@@ -194,7 +195,9 @@ function autoApplyTargets(): string[] {
   // each one up during the run would cost minutes per job, and most old alerts turn out closed.
   // Jobs with a mark are left for the user, except a glitch waiting for its one retry.
   return db.listJobs().filter(j => !['applied', 'interview', 'offer', 'rejected', 'hidden'].includes(j.status) && (!marks[j.id] || (marks[j.id].outcome === 'flagged' && marks[j.id].retry)) &&
-    !(j.source === 'linkedin' && /linkedin\.com/i.test(j.applyUrl || j.url))).map(j => j.id)
+    !(j.source === 'linkedin' && /linkedin\.com/i.test(j.applyUrl || j.url)) &&
+    j.source !== 'email' &&   // job-alert email links (Glassdoor, Indeed, Phenom) are for the user to open
+    !(settings().hideCanada && (j.region === 'ontario' || j.region === 'canada'))).map(j => j.id)   // Settings: Hide jobs in Canada
 }
 async function scheduledRun(): Promise<void> {
   if (scheduledRunning || busy) { runLog('skipped: another run was still going'); return }
@@ -235,6 +238,11 @@ function handlers(): void {
   }
   // Nothing that scores, tailors or applies starts without a major and a field.
   const needMajor = (): void => { const p = loadProfile(); if (!p.major?.trim() || !p.field) throw new Error(MAJOR_REQUIRED) }
+  h('getMailHighlights', () => {
+    const gone = new Set(db.kvGet<string[]>('mailHighlightsDismissed', [])), cutoff = Date.now() - 30 * 24 * 3600_000
+    return db.kvGet<MailHighlight[]>('mailHighlights', []).filter(m => !gone.has(m.id) && new Date(m.at).getTime() >= cutoff)
+  })
+  h('dismissMailHighlight', (id: string) => { const gone = db.kvGet<string[]>('mailHighlightsDismissed', []); if (!gone.includes(id)) db.kvSet('mailHighlightsDismissed', [...gone, id].slice(-1000)) })
   h('getActivity', () => getActivity())
   h('aiStatus', () => aiStatus())
   h('stopAll', () => { stopWatching(); return stopAll() })
@@ -290,7 +298,11 @@ function handlers(): void {
   h('saveResume', (r: Resume) => { db.kvSet('resume', normalizeResume(r)) })
   // A changed profile can change which postings pass (term length, sponsorship), so turned-down postings are read again.
   h('saveProfile', (p: Profile) => { db.kvSet('profile', { ...emptyProfile(), ...p }); db.kvSet('rejectedPostings', {}); db.kvSet('workdayReadAt', {}); const np = loadProfile(); setRulesFromProfile(np); loadCompanySizes() })
-  h('saveSettings', (s: Settings) => { db.kvSet('settings', { ...defaultSettings(), ...s }); setProvider(s.aiProvider) })
+  h('saveSettings', (s: Settings) => {
+    // Turning "Hide jobs in Canada" on or off changes which postings pass: forget the turned-down list so the next Get jobs reads them again.
+    if (!!s.hideCanada !== !!settings().hideCanada) db.kvSet('rejectedPostings', {})
+    db.kvSet('settings', { ...defaultSettings(), ...s }); setProvider(s.aiProvider); setHideCanada(!!s.hideCanada)
+  })
 
   h('listJobs', () => db.listJobs())
   h('getJob', (id: string) => { const job = db.getJob(id); return job ? { job, tailored: db.getTailored(id) } : null })
@@ -316,6 +328,7 @@ function handlers(): void {
     if (!info.title || !info.description) throw new Error(`${aiName()} could not find a job posting in that text.`)
     // A pasted posting meets the same rules as the ones the app finds.
     setRulesFromProfile(loadProfile())
+    setHideCanada(!!settings().hideCanada)
     const company = canonicalCompany(info.company || '') || 'Unknown employer'
     const why = textProblem(info.title, info.description, regionOf(info.location || ''), company)
     if (why) throw new Error(`Not added: ${info.company || 'this posting'} – ${info.title} is a ${why.replace(/^U\.S\. persons only/, 'U.S.-persons-only role')}.`)
@@ -529,6 +542,7 @@ app.whenReady().then(() => {
   gmail.useStore(gmailStore)
   loadCompanySizes()   // AI-judged large employers, for the filter (Add a job by link, pruning)
   setProvider(settings().aiProvider)
+  setHideCanada(!!settings().hideCanada)
   useDocuments(() => db.kvGet<DocFile[]>('documents', []))
   setDiscoveredBoards(db.kvGet('discoveredBoards', []))
   setUsageListener(u => { db.kvSet('usage', u); send('usage', u) }, { ...NO_USAGE, calls: db.kvGet('aiCalls', 0), ...db.kvGet<Partial<Usage>>('usage', {}) })

@@ -13,7 +13,6 @@ const BIG_TECH = ['Amazon', 'AMD', 'Apple', 'Google', 'Microsoft', 'Netflix', 'N
 export const blockedLinks = (field: FieldId | ''): [string, string][] => {
   const q = encodeURIComponent(field ? searchTerms(field, '').workday[0] : 'intern')
   return [
-    ['Meta', `https://www.metacareers.com/jobs?q=${q}`],
     ['Tesla', `https://www.tesla.com/careers/search/?query=${q}&site=US`]
   ]
 }
@@ -185,8 +184,12 @@ export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStat
           <input type="checkbox" style={{ marginTop: 3 }} checked={s.useSimplify !== false} onChange={e => save({ ...s, useSimplify: e.target.checked })} />
           <span><b>SimplifyJobs internship list.</b> A public, community-kept list of thousands of internships, linked straight to each company's own careers page (most of what shows up on LinkedIn). Well-known employers it reveals are added to the boards above automatically.</span>
         </label>
+        <label className="check small" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={!!s.hideCanada} onChange={e => save({ ...s, hideCanada: e.target.checked }, e.target.checked ? 'Jobs in Canada will be left out from the next Get jobs.' : 'Jobs in Canada will be included again.')} />
+          <span><b>Hide jobs in Canada.</b> Leaves out every job in Ontario and the rest of Canada, so only the USA and UK are searched and shown. Takes effect on the next Get jobs.</span>
+        </label>
         <More summary="What is searched">
-          <p className="muted">{curated} company job boards are built in, plus Job Bank Canada for Ontario. They include Amazon, AMD, Apple, Google, Microsoft, Netflix, NVIDIA, OpenAI, Anthropic, SpaceX and Y Combinator-backed hardware companies. Household names such as SpaceX, Apple, NVIDIA and Boeing are searched across the USA and Canada. Other large employers and startups are kept in Canada, and in the USA only for California, Texas, Florida and New York City. Small companies are kept only for Ontario jobs. Meta and Tesla block automated readers, so add their postings with Add a job by link.</p>
+          <p className="muted">{curated} company job boards are built in, plus Job Bank Canada for Ontario. They include Amazon, AMD, Apple, Meta, IBM, Google, Microsoft, Netflix, NVIDIA, OpenAI, Anthropic, SpaceX and Y Combinator-backed hardware companies. Household names such as SpaceX, Apple, NVIDIA and Boeing are searched across the USA and Canada. Other large employers and startups are kept in Canada, and in the USA only for California, Texas, Florida and New York City. Small companies are kept only for Ontario jobs. Tesla blocks automated readers, so add its postings with Add a job by link. AMD's careers site is not reachable from some networks and may show an error in the company list.</p>
         </More>
 
         <h3 style={{ marginTop: 16 }}>Add a company</h3>

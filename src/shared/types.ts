@@ -1,8 +1,8 @@
 import type { FieldId, HomeRegion } from './fields'
 export type Region = 'ontario' | 'canada' | 'usa' | 'uk' | 'other'
 export type JobStatus = 'new' | 'saved' | 'tailored' | 'applied' | 'interview' | 'offer' | 'rejected' | 'hidden'
-export type BoardAts = 'greenhouse' | 'lever' | 'ashby' | 'workday' | 'amazon' | 'google' | 'apple' | 'eightfold' | 'oracle' | 'smartrecruiters' | 'jibe' | 'successfactors' | 'ukg' | 'bamboohr' | 'workable' | 'pinpoint' | 'icims' | 'jobvite' | 'recruitee' | 'breezy' | 'personio'
-export type Ats = BoardAts | 'jobbank' | 'adzuna' | 'manual' | 'simplify' | 'linkedin'
+export type BoardAts = 'greenhouse' | 'lever' | 'ashby' | 'workday' | 'amazon' | 'google' | 'apple' | 'eightfold' | 'oracle' | 'smartrecruiters' | 'jibe' | 'meta' | 'ibm' | 'successfactors' | 'ukg' | 'bamboohr' | 'workable' | 'pinpoint' | 'icims' | 'jobvite' | 'recruitee' | 'breezy' | 'personio'
+export type Ats = BoardAts | 'jobbank' | 'adzuna' | 'manual' | 'simplify' | 'linkedin' | 'email'
 
 export interface RawJob {
   id: string            // unique: source:company:postingId
@@ -136,6 +136,7 @@ export interface Settings {
   autoApplyWindow?: 'hidden' | 'minimized'   // auto-apply's Chrome: no window at all (default) or a minimized window
   useSimplify?: boolean        // read the SimplifyJobs internship list (on unless set to false)
   useLinkedInAlerts?: boolean  // read LinkedIn job-alert emails through Gmail (on unless set to false)
+  hideCanada?: boolean         // keep jobs in Ontario and the rest of Canada out of the list (off unless set to true)
 }
 
 /** An extra document the user keeps for applications (Profile › Additional documents). */
@@ -171,7 +172,7 @@ export const emptyProfile = (): Profile => ({
 })
 
 export const defaultSettings = (): Settings => ({
-  adzunaAppId: '', adzunaAppKey: '', customBoards: [], scoreModel: 'haiku', writeModel: 'sonnet', workdayAutoCreate: false
+  adzunaAppId: '', adzunaAppKey: '', customBoards: [], scoreModel: 'haiku', writeModel: 'sonnet', workdayAutoCreate: false, hideCanada: false
 })
 
 /** Removes the **bold** markers used in resume text. */
