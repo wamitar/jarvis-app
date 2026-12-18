@@ -89,7 +89,7 @@ refused; work through the steps and finish the report.
      `git status` shows no changes, and report the bug as "diagnosed, not fixed".
    - When all three approve: run `npx tsc --noEmit -p tsconfig.json` and `npm test` yourself. Both must pass. Then
      `git add` only the files of this fix and `git commit` with a message in the repo's style (what changed and why, in
-     plain English) ending with the line `Co-Authored-By: Claude <noreply@anthropic.com>`.
+     plain English). Do not add any Co-Authored-By line: the commits are Ahmad's.
    - Add the ids of the jobs that failed because of this bug (and only those) to the retry list file, one per line.
      After the wrapper pushes, the app is rebuilt; once Ahmad reopens it, those jobs get a fresh try (jobs the app had
      removed are put back in the list). Never list a job whose flagClass is `applied`.

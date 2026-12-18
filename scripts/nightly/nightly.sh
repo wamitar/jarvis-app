@@ -515,45 +515,58 @@ PY
 
 reject_reset() {
   mkdir -p "$OUT/rejected"
-  git format-patch "$START..HEAD" -o "$OUT/rejected" >>"$LOG" 2>&1
+  git format-patch "$BASE..HEAD" -o "$OUT/rejected" >>"$LOG" 2>&1
   git reset --hard "$START" >>"$LOG" 2>&1
   git clean -fd -e node_modules >>"$LOG" 2>&1
   rm -f "$RETRY"
 }
 
-PUSHED=0
-NCOMMITS=$(git rev-list --count --no-merges "$START..HEAD" 2>/dev/null); CRC=$?
-[ "$CRC" = 0 ] || NCOMMITS=0
-log "Commits made: $NCOMMITS"
-HEADSHA=$(git rev-parse HEAD)
-if [ "$CRC" != 0 ] || [ -z "$HEADSHA" ]; then
-  REJECT="could not count the night's commits (rc=$CRC); nothing pushed"
-  log "$REJECT"
-  [ -n "$HEADSHA" ] && [ "$HEADSHA" != "$START" ] && reject_reset
-elif [ "$HEADSHA" != "$START" ]; then
+# Drop "Co-Authored-By: Claude/Anthropic" lines from the night's commit messages (commits stay Ahmad's alone).
+# Rebuilds the same trees with the same authors and dates; only the messages change.
+strip_trailers() { # $1 = base
+  local c new="$1" msg any=0
+  for c in $(git rev-list --reverse "$1..HEAD"); do
+    git log -1 --format=%B "$c" | grep -qiE '^co-authored-by:.*(claude|anthropic)' && any=1
+  done
+  [ "$any" = 1 ] || return 0
+  for c in $(git rev-list --reverse "$1..HEAD"); do
+    msg=$(git log -1 --format=%B "$c" | grep -viE '^co-authored-by:.*(claude|anthropic)' | git stripspace)
+    new=$(GIT_AUTHOR_DATE=$(git log -1 --format=%aI "$c") GIT_COMMITTER_DATE=$(git log -1 --format=%cI "$c") \
+          git commit-tree "$c^{tree}" -p "$new" -m "$msg") || return 1
+  done
+  [ "$(git rev-parse "$new^{tree}")" = "$(git rev-parse "HEAD^{tree}")" ] || return 1
+  git reset -q --hard "$new" >>"$LOG" 2>&1 || return 1
+  log "Removed Claude co-author lines from the night's commit messages"
+}
+
+# Every check a night's commits must pass, against $BASE. Sets FAIL (empty = passed) and HEADSHA.
+checks() {
   FAIL=""
+  HEADSHA=$(git rev-parse HEAD)
   if [ "$(hash_gitcfg)" != "$CFG_BEFORE" ]; then FAIL=".git config or hooks changed during the night"; fi
   [ -n "$FAIL" ] || [ "$(git -C "$REPO" remote get-url origin)" = "$ORIGIN_URL" ] || FAIL="origin URL changed during the night"
-  [ -n "$FAIL" ] || git merge-base --is-ancestor "$START" HEAD || FAIL="HEAD does not descend from the start commit"
+  [ -n "$FAIL" ] || git merge-base --is-ancestor "$BASE" HEAD || FAIL="HEAD does not descend from the base commit"
   if [ -z "$FAIL" ]; then
-    MERGES=$(git rev-list --merges --count "$START..HEAD" 2>/dev/null); MRC=$?
+    MERGES=$(git rev-list --merges --count "$BASE..HEAD" 2>/dev/null); MRC=$?
     [ "$MRC" = 0 ] || FAIL="merge check error (rc=$MRC)"
     [ -n "$FAIL" ] || [ "$MERGES" = 0 ] || FAIL="merge commit present"
   fi
+  NCOMMITS=$(git rev-list --count --no-merges "$BASE..HEAD" 2>/dev/null) || NCOMMITS=999
   [ -n "$FAIL" ] || [ "$NCOMMITS" -le "$MAX_COMMITS" ] || FAIL="too many commits ($NCOMMITS > $MAX_COMMITS)"
+  if [ -z "$FAIL" ]; then strip_trailers "$BASE" || FAIL="could not clean the commit messages"; HEADSHA=$(git rev-parse HEAD); fi
   if [ -z "$FAIL" ]; then
-    GATE=$(gate_py "$START" "$MAX_LINES" "$DB"); GRC=$?
+    GATE=$(gate_py "$BASE" "$MAX_LINES" "$DB"); GRC=$?
     [ "$GRC" = 0 ] || FAIL="${GATE:-gate check error (rc=$GRC)}"
   fi
   if [ -z "$FAIL" ]; then
-    log "Running typecheck"
+    log "Running typecheck (base ${BASE:0:7})"
     mkdir -p "$OUT/home" "$OUT/tmp"
     run_capped 300 "$OUT/tsc.log" /dev/null env -i HOME="$OUT/home" PATH="$PATH" TMPDIR="$OUT/tmp" LANG=en_US.UTF-8 npx tsc --noEmit -p tsconfig.json
     TRC=$?
     [ "$TRC" = 0 ] || FAIL="typecheck failed or timed out (exit $TRC, see tsc.log)"
   fi
   if [ -z "$FAIL" ]; then
-    log "Running npm test"
+    log "Running npm test (base ${BASE:0:7})"
     run_capped 1200 "$OUT/tests.log" /dev/null env -i HOME="$OUT/home" PATH="$PATH" TMPDIR="$OUT/tmp" LANG=en_US.UTF-8 npm test
     TRC=$?
     [ "$TRC" = 0 ] || FAIL="tests failed or timed out (exit $TRC, see tests.log)"
@@ -563,27 +576,56 @@ elif [ "$HEADSHA" != "$START" ]; then
     [ "$(git rev-parse HEAD)" = "$HEADSHA" ] || FAIL="HEAD moved during checks"
     clean_wt
   fi
-  if [ -z "$FAIL" ]; then
-    run_capped 120 "$OUT/lsremote.log" /dev/null git ls-remote "$ORIGIN_URL" refs/heads/main; LRC=$?
-    REMOTE_MAIN=$(grep -E '^[0-9a-f]{40}[[:space:]]' "$OUT/lsremote.log" 2>/dev/null | awk '{print $1}' | head -1)
-    if [ "$LRC" != 0 ] || [ -z "$REMOTE_MAIN" ]; then
-      FAIL="could not check the remote before pushing (ls-remote rc=$LRC); nothing pushed"
-    elif [ "$REMOTE_MAIN" = "$HEADSHA" ]; then
-      FAIL="origin/main already equals the night's final commit (a push happened during the night)"
-    elif [ "$REMOTE_MAIN" != "$START" ]; then
-      FAIL="main moved during the night (pushed from elsewhere); the fix is kept as a patch"
+}
+
+remote_main() { # prints origin's main, or nothing
+  run_capped 120 "$OUT/lsremote.log" /dev/null git ls-remote "$ORIGIN_URL" refs/heads/main
+  grep -E '^[0-9a-f]{40}[[:space:]]' "$OUT/lsremote.log" 2>/dev/null | awk '{print $1}' | head -1
+}
+
+PUSHED=0
+BASE="$START"
+REBASES=0
+NCOMMITS=$(git rev-list --count --no-merges "$START..HEAD" 2>/dev/null); CRC=$?
+[ "$CRC" = 0 ] || NCOMMITS=0
+log "Commits made: $NCOMMITS"
+HEADSHA=$(git rev-parse HEAD)
+if [ "$CRC" != 0 ] || [ -z "$HEADSHA" ]; then
+  REJECT="could not count the night's commits (rc=$CRC); nothing pushed"
+  log "$REJECT"
+  [ -n "$HEADSHA" ] && [ "$HEADSHA" != "$START" ] && reject_reset
+elif [ "$HEADSHA" != "$START" ]; then
+  checks
+  # Push only onto the exact commit the checks ran against. If main moved during the night (a push from elsewhere),
+  # rebase the night's commits onto it and run every check again (at most twice); a conflict rejects the night.
+  while [ -z "$FAIL" ]; do
+    REMOTE_MAIN=$(remote_main)
+    if [ -z "$REMOTE_MAIN" ]; then FAIL="could not check the remote before pushing; nothing pushed"; break; fi
+    [ "$REMOTE_MAIN" = "$BASE" ] && break
+    if [ "$REMOTE_MAIN" = "$HEADSHA" ]; then FAIL="origin/main already equals the night's final commit"; break; fi
+    if [ "$REBASES" -ge 2 ]; then FAIL="main kept moving during the night; the fix is kept as a patch"; break; fi
+    REBASES=$((REBASES+1))
+    log "main moved during the night (now ${REMOTE_MAIN:0:7}); rebasing the night's commits onto it (try $REBASES)"
+    run_capped 120 "$OUT/fetch2.log" /dev/null git -C "$REPO" fetch origin; FRC=$?
+    if [ "$FRC" != 0 ] || [ "$(git rev-parse origin/main 2>/dev/null)" != "$REMOTE_MAIN" ]; then FAIL="could not fetch the moved main; nothing pushed"; break; fi
+    if ! git rebase --onto "$REMOTE_MAIN" "$BASE" HEAD >>"$LOG" 2>&1; then
+      git rebase --abort >>"$LOG" 2>&1
+      git reset -q --hard "$HEADSHA" >>"$LOG" 2>&1
+      FAIL="the night's fix conflicts with what was pushed to main meanwhile; kept as a patch"; break
     fi
-  fi
+    BASE="$REMOTE_MAIN"
+    checks
+  done
   if [ -n "$FAIL" ]; then
     log "Gate REJECTED: $FAIL"
     reject_reset
     REJECT="$FAIL"
   else
-    SUBJ=$(git log --format='- %h %s' "$START..HEAD")
+    SUBJ=$(git log --format='- %h %s' "$BASE..HEAD")
     run_capped 120 "$OUT/push.log" /dev/null git -c core.hooksPath=/dev/null -c credential.helper=osxkeychain push "$ORIGIN_URL" HEAD:refs/heads/main; PRC=$?
     cat "$OUT/push.log" >> "$LOG" 2>/dev/null
     if [ "$PRC" = 0 ]; then
-      PUSHED=1; PUSHED_SUBJECTS="$SUBJ"; log "Pushed $NCOMMITS commit(s)"
+      PUSHED=1; PUSHED_SUBJECTS="$SUBJ"; log "Pushed $NCOMMITS commit(s)$([ "$REBASES" -gt 0 ] && echo " after rebasing onto the moved main")"
     else
       log "Push failed or timed out (rc=$PRC)"
       reject_reset
@@ -592,17 +634,37 @@ elif [ "$HEADSHA" != "$START" ]; then
   fi
 fi
 
+sync_local() {
+  local gd head
+  g() { git -C "$REPO" "$@"; }
+  [ "$(g rev-parse --abbrev-ref HEAD 2>/dev/null)" = main ] || { echo "Local main not synced: your checkout is not on main."; return; }
+  [ -z "$(g status --porcelain --untracked-files=no)" ] || { echo "Local main not synced: your checkout has uncommitted changes."; return; }
+  gd=$(g rev-parse --absolute-git-dir 2>/dev/null)
+  { [ -d "$gd/rebase-merge" ] || [ -d "$gd/rebase-apply" ] || [ -f "$gd/MERGE_HEAD" ] || [ -f "$gd/CHERRY_PICK_HEAD" ]; } && { echo "Local main not synced: a rebase or merge is in progress there."; return; }
+  g fetch origin >>"$LOG" 2>&1 || { echo "Local main not synced: fetch failed."; return; }
+  head=$(g rev-parse HEAD)
+  if g merge-base --is-ancestor HEAD origin/main; then
+    g merge --ff-only origin/main >>"$LOG" 2>&1 && echo "Your local main was fast-forwarded." || echo "Local main not synced: fast-forward failed."
+    return
+  fi
+  [ "$(g rev-list --merges --count origin/main..HEAD)" = 0 ] || { echo "Local main not synced: it has local merge commits (rebase them yourself)."; return; }
+  g branch -f "backup-main-$(date +%Y%m%d-%H%M)" "$head" >>"$LOG" 2>&1
+  if g rebase origin/main >>"$LOG" 2>&1; then
+    echo "Your local main was rebased onto origin/main ($(g rev-list --count origin/main..HEAD) local commit(s) kept on top, not pushed)."
+  else
+    g rebase --abort >>"$LOG" 2>&1
+    [ "$(g rev-parse HEAD)" = "$head" ] || g reset -q --keep "$head" >>"$LOG" 2>&1
+    echo "Local main not synced: your local commits conflict with origin/main; left as it was."
+  fi
+  g for-each-ref --format='%(refname:short)' 'refs/heads/backup-main-2*' | sort -r | tail -n +6 | while IFS= read -r b; do g branch -D "$b" >>"$LOG" 2>&1; done
+}
+
 # ---- 7. after a successful push ----
 if [ "$PUSHED" = 1 ]; then
-  # fast-forward the user's checkout only when that is safe
-  if [ "$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null)" = main ] \
-     && [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
-     && [ "$(git -C "$REPO" rev-parse HEAD)" = "$START" ]; then
-    git -C "$REPO" fetch origin >>"$LOG" 2>&1
-    if git -C "$REPO" merge --ff-only origin/main >>"$LOG" 2>&1; then LOCAL_NOTE="Your local main was fast-forwarded."; else LOCAL_NOTE="Local main is behind origin/main (fast-forward failed)."; fi
-  else
-    LOCAL_NOTE="Local main is behind origin/main (your checkout has other changes or is not on main); pull when convenient."
-  fi
+  # Bring the user's checkout up to date when that is safe: on main, nothing uncommitted, no rebase/merge going, no
+  # merge commits of its own. Fast-forward when possible; otherwise rebase the local commits onto origin/main. Any
+  # conflict is aborted and the checkout left exactly as it was (a backup branch is kept for every rebase).
+  LOCAL_NOTE=$(sync_local)
   log "$LOCAL_NOTE"
   if [ -s "$RETRY" ]; then
     RETRY_NOTE=$(queue_py "$RETRY" "$N/retry-pending.txt" "$EVID" 2>>"$LOG")
@@ -688,6 +750,8 @@ fi
   echo "- Retries: $RETRY_NOTE"
   echo "- Removed: $REMOVE_NOTE"
   echo "- Rebuild: $REBUILD_NOTE"
+  [ -s "$N/health-status" ] && echo "- Build health: $(cut -d' ' -f3- "$N/health-status")"
+  [ -e "$N/autoinstall-paused" ] && echo "- AUTO-INSTALLS PAUSED: $(head -1 "$N/autoinstall-paused")"
 } >> "$REPORT"
 mark_reviewed
 log "Done"
