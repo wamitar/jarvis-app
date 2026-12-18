@@ -34,7 +34,17 @@ const limitText = (): string => { const s = Math.round(LIMIT_MS / 1000); return 
 // Only ever checked after the app pressed Submit: job pages often say "thank you for your interest".
 const CONFIRMED = /thank you for (applying|your (job )?application|submitting)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|complete)|successfully (submitted|applied)|we('ve| have) received your application|you('ve| have) (successfully )?applied|your application is (complete|on its way)/i
 // A posting taken down. Workday shows its "doesn't exist" page only after loading, so this is checked on every look.
-const CLOSED = /job (is )?no longer (available|open|accepting)|no longer accepting (applications|applicants|candidates)|position has been filled|this job (posting )?(has )?(closed|expired)|page (you|you're|you are) looking for (doesn't|does not|no longer|can't|cannot)|page (you|you're|you are) looking for/i
+const CLOSED = /job (is )?no longer (available|open|accepting)|no longer accepting (applications|applicants|candidates)|position has been filled|this job (posting )?(has )?(closed|expired)|page (you|you're|you are) looking for (doesn't|does not|no longer|can't|cannot)|page (you|you're|you are) looking for|job cannot be viewed at this time|(deleted|removed) or is no longer available for application/i
+const ALREADY_APPLIED = /(^|[.!?*:]\s+|[.!?*]|\b(looks|seems) like |records show (that )?)\s*(you('ve| have) already (applied|submitted)|you have an? (existing|previous) application (for|to) this|already (submitted|applied) (for|to) this (job|position|requisition|role))/im
+const ALREADY_LOOSE = /you('ve| have) already (applied|submitted)|already (applied|submitted) (for|to) this/i
+/** A page that refuses or cannot serve the app (an edge "Access Denied", an outage notice): not a missing form, so the job must not be removed. */
+const BLOCKED = /^\s*access denied\b|you don'?t have permission to access .{0,200} on this server|unexpected system disruption|we are experiencing (an unexpected|technical)/i
+/** The address a site sends the browser to after Submit, read as a confirmation: its path only (never the host: "successfactors" is not "success"). */
+const confirmUrl = (u: string): boolean => {
+  let path = ''
+  try { const x = new URL(u); path = `${x.pathname}${x.hash}` } catch { return false }
+  return /thank[-_]?you|confirmation|confirmed|success|submitted|application[-_]?(complete|received|sent)|apply[-_]?(complete|success)|\/complete(d)?\/?$/i.test(path) && !/verif|activat|e-?mail|confirm[-_]?\w*[-_]?(email|account|password|address)|(account|email|password)|log-?in|sign-?in|sign-?up|register/i.test(path)
+}
 /** The button on a job page that opens its application form (also "Apply Now at gdots.com", but not naming LinkedIn, Indeed or Glassdoor). */
 const APPLY_TEXT = /^\s*(apply( now| online| here)?|apply\s+now\s+at\s*(?!(?:[a-z0-9-]+\.)*(?:linkedin|indeed|glassdoor)\.)(?:[a-z0-9-]+\.)+[a-z]{2,}|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application|apply with (your )?(resume|cv|email))\s*$/i
 const APPLY_STRICT = /^\s*(apply now|apply\s+now\s+at\s*(?!(?:[a-z0-9-]+\.)*(?:linkedin|indeed|glassdoor)\.)(?:[a-z0-9-]+\.)+[a-z]{2,}|apply online|apply (for|to) (this )?(job|position|role)( online)?|i'?m interested|start (your )?application|begin application)\s*$/i
@@ -312,11 +322,19 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     }
     throw new Flag((found ? 'dry run: stopped just before pressing Submit' : 'dry run: no Submit button found') + errs)
   }
+  const preText = await bodyText(p)
   let pressed = false
   if (workday && /submit/i.test(wdText)) { await wdBtn.click({ timeout: 5000 }); pressed = true }
   else pressed = await pressByText(p, SUBMIT_TEXT)
   if (!pressed) throw new Flag('no Submit button found')
   const pressedAt = Date.now() - 5000
+  // Wording the page already had before Submit ("make sure your application is complete") is no proof: it only counts once the Submit button is gone.
+  const stripAlerts = (t: string): string => t.replace(/[^.!\n]*\b(subscri\w+|job alerts?|newsletters?)\b[^.!\n]*/gi, '')
+  const confirmedBefore = CONFIRMED.test(stripAlerts(preText))
+  const submitShown = async (): Promise<boolean> => {
+    for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) return true
+    return false
+  }
   let coded = ''
   // Oracle Recruiting Cloud lands on the candidate profile, whose applications list shows "<requisition> ... Applied on <date>" for this job.
   const req = job.id.startsWith('oracle:') ? job.id.split(':').pop()!.replace(/\W/g, '') : ''
@@ -329,7 +347,7 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     if (await robotCheck(p)) throw new Flag('robot check after pressing Submit')
     const text = await bodyText(p)
     // A job-alert sign-up on the same page can say "submitted successfully": that is not an application.
-    if (CONFIRMED.test(text.replace(/[^.!\n]*\b(subscri\w+|job alerts?|newsletters?)\b[^.!\n]*/gi, '')) || oracleListed?.test(text) || (p.url() !== before && /confirm|thank|success|submitted|complete/i.test(p.url()))) return
+    if ((CONFIRMED.test(stripAlerts(text)) && (!confirmedBefore || !(await submitShown()))) || oracleListed?.test(text) || (p.url() !== before && confirmUrl(p.url()))) return
     if (SITE_ERR.test(text)) {
       // The first message can still be on screen just after the second press: give the site a few seconds to answer.
       if (retriedAt) { if (Date.now() - retriedAt > 15_000) throw new Flag('the site said: "There was an error processing your application. Please try again."'); continue }
@@ -401,7 +419,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
   }
   if (/[?&]error=true|\/jobs\/?$|job.?not.?found|404/i.test(start.url()) || CLOSED.test(await bodyText(start)))
     throw new Flag('the posting has closed')
-  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0
+  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0, unreadTried = false
   const started = Date.now()
   const opened = new Set(A.openPages())
   const myToken = jobToken
@@ -412,7 +430,9 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     const p = current()
     if (p.isClosed()) throw new Flag('the application tab closed')
     const text = await bodyText(p)
-    if (/you('ve| have) already applied|already (submitted|applied)/i.test(text)) throw new Flag('the site says you already applied')
+    // Only a statement about this person ("You have already applied to this requisition"), never FAQ or help text
+    // ("If you have already applied, check your email") that every job page may carry: flagAction turns this into "Applied".
+    if (ALREADY_APPLIED.test(await p.locator('body').innerText({ timeout: 2000 }).catch(() => '')) || ALREADY_APPLIED.test(text) || ALREADY_LOOSE.test(await p.locator('[role="alert"], h1, h2, h3, .error, [class*="error" i], [class*="alert" i]').locator('visible=true').allInnerTexts().then(t => t.join(' . ')).catch(() => ''))) throw new Flag('the site says you already applied')
     // SuccessFactors' bare error page after Apply: hosts like career4.successfactors.com serve many employers, and a
     // session left over from another employer there spoils the hand-over. Drop that host's cookies and open the
     // posting again, once.
@@ -427,6 +447,8 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     // Still the bare error page after the retry: the posting link is dead (SuccessFactors gives this for a removed job).
     if (sfReset && /an error occurred while processing your request/i.test(text.slice(0, 600))) throw new Flag('the careers site shows its error page for this posting (the link looks dead: the job may have been removed)')
     if (CLOSED.test(text.slice(0, 3000))) throw new Flag('the posting has closed')
+    // The site's edge refused the app, or the site is down: say so (a missing form would remove the job; this one stays).
+    if (BLOCKED.test(text.slice(0, 600))) throw new Flag(`the site refused or could not serve the page: "${text.slice(0, 80).trim()}" (the app does not work around blocks): try again later or apply yourself`)
     if (await robotCheck(p)) throw new Flag('robot check (CAPTCHA)')
     await A.dismissCookies(p)
     // A one-time move of an existing account to the site's new login (Amazon.jobs): the person's own account change.
@@ -437,7 +459,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     if (/are you still with us|session (will )?(expire|end)s? (soon|automatically|in)/i.test(text)) await pressByText(p, /^\s*(continue working|stay signed in|continue session|keep (me )?(signed|logged) in|i'?m still here)\s*$/i).catch(() => false)
     // A code or link screen is small: a full form that merely has a "Verify your Email" (retype it) box is not one.
     if (VERIFY_EMAIL.test(text) && !(await A.pwVisible(p)) && isCodeScreen((await A.collectAll(p).catch(() => [])).filter(x => x.f.kind !== 'file').map(x => `${x.f.label} ${x.f.question} ${x.f.name}`))) {
-      if (mailTries < 2) { mailTries++; setPage('Email verification (checking Gmail)'); const wdTenant = A.isWorkdayUrl(p.url()) ? new URL(p.url()).hostname.split('.')[0] : ''
+      if (mailTries < 2) { mailTries++; setPage('Email verification (checking Gmail)'); await A.detectWorkday(p).catch(() => false); const wdTenant = A.isWorkdayUrl(p.url()) ? A.tenantOf(p.url()) : ''
         // Workday's confirm-your-account email may be from an earlier run, so for Workday two weeks of mail count.
         const room = (ms: number): number => Math.max(0, Math.min(ms, deadline - Date.now() - 60_000))
         if (mailTries === 1 && (await verifyByEmail(p, started, wdTenant, wdTenant ? Date.now() - 14 * 24 * 3600_000 : 0, room(90_000)))) { same = 0; lastSig = ''; continue }
@@ -451,6 +473,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
         } }
       throw new Flag(gmail.connected() ? 'email verification needed (no usable email arrived in Gmail)' : 'email verification needed')
     }
+    await A.detectWorkday(p).catch(() => false)
     const workday = A.isWorkdayUrl(p.url())
     const sig = workday ? await A.signature(p) : `${p.url().split('#')[0]}|${(await A.collectAll(p).catch(() => [])).length}`
     same = sig === lastSig ? same + 1 : 0
@@ -489,7 +512,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       if (r.filled.length) pagesFilled++
       say(stepText(r)); keep(r)
       const why = problems(r) || blockingNote(r.note)
-      const tenant = new URL(p.url()).hostname.split('.')[0]
+      const tenant = A.tenantOf(p.url())
       // Workday sends a link to confirm a new account (or refuses sign-in until it is confirmed): open it from Gmail.
       // The email can be from an earlier run (the account was created then), so mail from the last two weeks counts.
       if (why === 'email verification needed' && mailTries < 2) {
@@ -598,6 +621,21 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
         if (providers.size >= 2) throw new Flag("account step needs you (this site only offers sign-in through another account: sign in yourself in the app's browser)")
         // "There is already an account with the email X" (Taleo): the app lacks the password, so the person signs in. Never press Sign In or reset.
         if (/already an account with (the|this) e-?mail|account (already )?exists (with|for) (the|this) e-?mail/i.test(text)) throw new Flag("account step needs you (an account with this email already exists here and the app does not have its password: sign in yourself in the app's browser)")
+        // Boxes or an upload button are on screen that the app could not read as a form: a page the app does not understand
+        // (it is not a dead end), so the job stays for the person instead of being removed as "no application form".
+        let boxes = 0
+        for (const f of p.frames()) boxes += await f.locator('input:not([type="hidden"]):not([type="search"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), select, textarea').locator('visible=true')
+          .evaluateAll(els => els.filter(e => !e.closest('header, nav, footer, [role="search"], [role="banner"], [role="navigation"], [id*="cookie" i], [class*="cookie" i], [id*="onetrust" i], [class*="consent" i]')).length).catch(() => 0)
+        const uploads = await p.locator('button, [role="button"], a').locator('visible=true').filter({ hasText: /^\s*(browse|upload( a)? (resume|cv|file|document)s?|attach( a)? (resume|cv|file))\s*$/i }).count().catch(() => 0)
+        // The filler can still use upload buttons ("Browse", an "Upload a Resume" tile): let it work this page once before giving up.
+        if (boxes + uploads > 0 && !unreadTried) {
+          unreadTried = true
+          setPage('Application page (unrecognised layout)')
+          const r = await A.fillCurrentPage(p, ...args)
+          say(stepText(r)); keep(r)
+          if (r.filled.length) { pagesFilled++; flagProblems(r); same = 0; lastSig = ''; await p.waitForTimeout(2500); continue }
+        }
+        if (boxes + uploads > 0) throw new Flag(`the application form on this page was not recognised (${boxes} boxes, ${uploads} upload buttons the app could not read)`)
         throw new Flag('no application form found')
       }
       await p.waitForTimeout(2500)

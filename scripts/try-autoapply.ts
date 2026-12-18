@@ -72,6 +72,23 @@ pages['splide.test'] = () => form('', "document.body.innerHTML = '<h1>Thank you 
 // No Submit: the footer's icon Next comes first in the page, a date-picker's icon "Next" arrow after it. The footer one must be pressed.
 pages['datepick.test'] = () => form('', '').replace('<button type="submit">Submit application</button>', `<div class="pager"><button type="button" aria-label="Next" onclick='document.body.innerHTML = ${JSON.stringify(NEXT_FORM).replace(/'/g, '&#39;')}'><span></span></button></div>
   <div class="react-datepicker"><button type="button" aria-label="Next" class="react-datepicker__navigation--next" onclick="document.getElementById('msg').textContent='month changed'"><span></span></button></div>`)
+// Real pages the flow used to mislabel as "no application form found" (which removes the job): a posting taken down in
+// the myHR wording (Nutrien), an edge "Access Denied" (Tesla), and a form the app cannot read (one box and a Browse button).
+pages['closedjob.test'] = () => '<h1>myHR</h1><p>This job cannot be viewed at this time. It has either been deleted or is no longer available for application.</p><button>Back to Job Listings</button>'
+pages['denied.test'] = () => '<h1>Access Denied</h1><p>You don\'t have permission to access "http://denied.test/careers/job/1" on this server.</p><p>Reference #18.28182117.1796264350.f9995770</p>'
+pages['unread.test'] = () => '<h1>Getting Started</h1><label for="r">How would you like to proceed?</label><input id="r" name="how"><p>Supported formats: .pdf, .docx</p><button>Browse</button><button disabled>Next</button>'
+// False-success guards: the page already says "your application is complete" before Submit and Submit changes nothing;
+// and a site whose host name contains "success" (SuccessFactors) that merely redraws the form at another address.
+pages['preconfirm.test'] = () => form('<p>Make sure your application is complete before you submit.</p>', '')
+pages['successfactors-fake.test'] = u => u.searchParams.get('s') === '2' ? form('', "msg.textContent = 'Please correct the highlighted entries.'") : form('', "location.href = 'https://successfactors-fake.test/?s=2'")
+// A real confirmation reached only by its address (the page itself says nothing): the path carries "thank-you".
+pages['urlconfirm.test'] = u => /thank-you/.test(u.pathname) ? '<h1>Done</h1>' : form('', "location.href = 'https://urlconfirm.test/thank-you'")
+// "Already applied": help text on a page is not a statement about this person; the site's own message is.
+pages['faq.test'] = () => form('<p>FAQ: If you have already applied, see the status of your application on the candidate page.</p>', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")
+pages['already.test'] = () => form('<p class="error">* * * You have already applied to this requisition * * *</p>', '')
+pages['alreadyp.test'] = () => '<h1>Welcome</h1><p>You have already applied to this job.</p><p>Thank you for your interest.</p>' + form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")
+// After Submit the site moves to an e-mail confirmation page: not a confirmation of the application.
+pages['emailconfirm.test'] = u => /email-confirmation/.test(u.pathname) ? '<h1>Almost there</h1>' : form('', "location.href = 'https://emailconfirm.test/email-confirmation'")
 const startUrls: Record<string, string> = {
   'ttmtech.wd5.myworkdayjobs.com': 'https://ttmtech.wd5.myworkdayjobs.com/jobs/job/Stafford-Springs-CT/Engineering-Co-op--Advanced-Manufacturing-Group_R18243/apply',
   'stryker.wd1.myworkdayjobs.com': 'https://stryker.wd1.myworkdayjobs.com/StrykerCareers/job/Tempe-Arizona/R-D-Engineering-Intern_R572842',
@@ -96,7 +113,8 @@ const only = process.env.IH_AUTOAPPLY_ONLY   // optional: run only the stand-in 
 const sum = await runAutoApply(Object.keys(pages).filter(k => !only || new RegExp(only).test(k)), deps)
 const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'sso.test': /^flagged: account step needs you \(.*sign-in through another account/,'exists.test': /^flagged: account step needs you \(an account with this email already exists/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/,
   // Real captured pages: each used to end in "stuck", "no Submit button found" or a time-out before reaching sign-in / the next page.
-  'ttmtech.wd5.myworkdayjobs.com': /no saved login/, 'stryker.wd1.myworkdayjobs.com': /no saved login/, 'iamgold-iacezv.fa.ocs.oraclecloud.com': /^applied:/, 'iconback.test': /no Submit button found/, 'splide.test': /^applied:/, 'datepick.test': /^applied:/ }
+  'ttmtech.wd5.myworkdayjobs.com': /no saved login/, 'stryker.wd1.myworkdayjobs.com': /no saved login/, 'iamgold-iacezv.fa.ocs.oraclecloud.com': /^applied:/, 'iconback.test': /no Submit button found/, 'splide.test': /^applied:/, 'datepick.test': /^applied:/,
+  'closedjob.test': /posting has closed/, 'denied.test': /^flagged: the site refused or could not serve the page: "Access Denied/, 'unread.test': /^flagged: the application form on this page was not recognised/, 'preconfirm.test': /no confirmation after pressing Submit/, 'successfactors-fake.test': /^flagged: (no confirmation|site did not accept)/, 'urlconfirm.test': /^applied:/, 'faq.test': /^applied:/, 'already.test': /already applied/, 'alreadyp.test': /already applied/, 'emailconfirm.test': /no confirmation/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 // Every failed job keeps its page HTML next to the screenshot (<same name>.html), whatever the debug setting.

@@ -31,6 +31,6 @@ export function flagAction(r: Pick<AutoApplyResult, 'outcome' | 'reason'>): Flag
   const s = r.reason
   if (/already applied|already submitted/i.test(s)) return 'applied'
   if (/posting has closed|link looks dead|only a job-alert sign-up|^no application form found/i.test(s)) return 'remove'
-  if (/^stuck:|^took longer than|^the site said: "there was an error|^site did not accept the application|^no submit button found/i.test(s)) return 'retry'
+  if (/^stuck:|^took longer than|^the site said: "there was an error|^site did not accept the application|^no submit button found|^the site refused or could not serve the page/i.test(s)) return 'retry'
   return 'keep'
 }
