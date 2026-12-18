@@ -612,6 +612,14 @@ async function clearSearch(loc: Locator): Promise<void> {
   await loc.press('Backspace').catch(() => {})
 }
 
+/** A school / university / college picker (not a field of study, degree, or year). */
+const isSchoolPicker = (f: Field): boolean => {
+  const t = `${f.label} ${f.question}`
+  return /\b(school|universit\w*|college|institution)\b/i.test(t) && !STUDY.test(t) && !/degree|level|year|country|state|province|city|gpa|date|from|to\b|graduat|type|district/i.test(t)
+}
+/** The option that means "my school is not listed": exactly "Other", or "Other - Not Listed" / "School Not Listed" style. Never a real school. */
+const NOT_LISTED = /^\s*(other|other\s*[-–—:(]\s*(school |university |institution )?(not listed|not in (the )?list|unlisted)\)?|(school|university|institution) (is )?not listed|not listed)\s*$/i
+const notListedOption: Chooser = opts => opts.findIndex(o => NOT_LISTED.test(o))
 async function pickInCombobox(frame: Frame, loc: Locator, value: string, workday: boolean, choose?: Chooser): Promise<string | null> {
   await closeLists(frame)
   // With items already chosen, Workday's list of them covers the search box: focus it rather than click through.
@@ -1306,6 +1314,13 @@ async function applyAnswer(x: Located, value: Answer['value'], workday: boolean,
       const picked: string[] = []
       for (const it of items.filter(i => i.trim()).slice(0, 15)) {
         const got = await pickInCombobox(frame, loc.first(), it, workday).catch(() => null)
+        if (got) picked.push(got)
+      }
+      // Workday's "School or University" list may not hold the candidate's school ("No matches found") and says to search
+      // "Other": then, and only then, the option that is exactly "Other" (or "Other - Not Listed" style) is chosen.
+      // Never any other school.
+      if (!picked.length && workday && !f.multi && items.some(i => i.trim()) && isSchoolPicker(f)) {
+        const got = await pickInCombobox(frame, loc.first(), 'Other', workday, notListedOption).catch(() => null)
         if (got) picked.push(got)
       }
       if (picked.length) res.filled.push(`${label}: ${picked.join(', ')}`)

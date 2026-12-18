@@ -1,6 +1,6 @@
 // Runs auto-apply on stand-in pages (made-up https hosts served locally). Every field is pre-filled or one Claude
 // never answers, so no Claude calls are made. Run: IH_AUTOAPPLY_LIMIT_MS=40000 node --no-warnings --import ./scripts/resolve-ts.mjs scripts/try-autoapply.ts
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mailHooks, runAutoApply } from '../src/main/apply/autoapply.ts'
@@ -50,23 +50,63 @@ const pages: Record<string, (u: URL) => string> = {
   'badtiles.oraclecloud.com': () => tiles(''),
   'endless.test': u => { const n = Number(u.searchParams.get('n') || 1); return `<h1>Step ${n}</h1>${Array.from({ length: n + 1 }, (_, i) => `<label for="f${i}">Field ${i}</label><input id="f${i}" value="x">`).join('')}<button onclick="location.href='https://endless.test/?n=${n + 1}'">Next</button>` }
 }
+// Stand-ins built from pages captured from real sites (scripts/fixtures): scripts and remote links stripped, the markup kept as served.
+const fx = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
+const WD_ACCOUNT_SLOW = (html: string, ms: number): string => html.replace('</head>', `<style>body{visibility:hidden}</style><script>setTimeout(() => document.documentElement.querySelector('body').style.visibility = 'visible', ${ms})</script></head>`)
+const NEXT_FORM = form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")
+// Workday TTM: the "Start Your Application" page is the URL /apply itself (no popup, no Next button); Apply Manually goes on to Create Account.
+pages['ttmtech.wd5.myworkdayjobs.com'] = u => /\/apply\/applyManually$/.test(u.pathname) ? fx('workday/ttm-create-account.html') : fx('workday/ttm-start.html')
+// Workday Stryker: the job page's Apply opens an in-page popup (URL unchanged); Apply Manually's page draws slowly (blank for 8 s).
+pages['stryker.wd1.myworkdayjobs.com'] = u => /\/apply\/applyManually$/.test(u.pathname) ? WD_ACCOUNT_SLOW(fx('workday/ttm-create-account.html'), 8000)
+  : fx('workday/stryker-job.html').replace('</body>', `<template id="pop">${fx('workday/stryker-popup.html')}</template><script>
+    document.querySelector('[data-automation-id="adventureButton"]').addEventListener('click', e => { e.preventDefault(); document.body.append(document.getElementById('pop').content.cloneNode(true)) })</script></body>`)
+// Oracle (IAMGOLD): the Let's-get-started page's Next is an icon button (empty text, aria-label "Next").
+pages['iamgold-iacezv.fa.ocs.oraclecloud.com'] = () => fx('oracle/iamgold-start.html').replace('</body>', `<script>
+    document.querySelector('button[aria-label="Next"]').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); document.body.innerHTML = ${JSON.stringify(NEXT_FORM)} }, true)</script></body>`)
+// Only icon buttons that are not Next (a back arrow, a carousel arrow): pressing either would end in a false "success".
+pages['iconback.test'] = () => form('', "msg.textContent = 'x'").replace('<button type="submit">Submit application</button>', `<button type="button" aria-label="Back to Job Details" onclick="document.body.innerHTML='<h1>Thank you for applying!</h1>'"><span></span></button>
+  <button type="button" aria-label="Next" class="carousel-next" onclick="document.body.innerHTML='<h1>Thank you for applying!</h1>'"><span></span></button>`)
+// A single-page form: Submit, plus a Splide-style slider arrow labelled exactly "Next" (icon only). Submit must be pressed, never the arrow.
+pages['splide.test'] = () => form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")
+  .replace('</form>', '</form><div class="splide"><div class="splide__arrows"><button type="button" class="splide__arrow splide__arrow--next" aria-label="Next" onclick="document.title=\'arrow\'"><svg></svg></button></div></div>')
+// No Submit: the footer's icon Next comes first in the page, a date-picker's icon "Next" arrow after it. The footer one must be pressed.
+pages['datepick.test'] = () => form('', '').replace('<button type="submit">Submit application</button>', `<div class="pager"><button type="button" aria-label="Next" onclick='document.body.innerHTML = ${JSON.stringify(NEXT_FORM).replace(/'/g, '&#39;')}'><span></span></button></div>
+  <div class="react-datepicker"><button type="button" aria-label="Next" class="react-datepicker__navigation--next" onclick="document.getElementById('msg').textContent='month changed'"><span></span></button></div>`)
+const startUrls: Record<string, string> = {
+  'ttmtech.wd5.myworkdayjobs.com': 'https://ttmtech.wd5.myworkdayjobs.com/jobs/job/Stafford-Springs-CT/Engineering-Co-op--Advanced-Manufacturing-Group_R18243/apply',
+  'stryker.wd1.myworkdayjobs.com': 'https://stryker.wd1.myworkdayjobs.com/StrykerCareers/job/Tempe-Arizona/R-D-Engineering-Intern_R572842',
+  'iamgold-iacezv.fa.ocs.oraclecloud.com': 'https://iamgold-iacezv.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/16020/easy'
+}
 const profileDir = mkdtempSync(join(tmpdir(), 'ih-auto-'))
 const first = await forAutoApply.newTab(profileDir, true)
 await first.context().route('**/*', route => { const u = new URL(route.request().url()); const make = pages[u.hostname]; return make ? route.fulfill({ contentType: 'text/html', body: make(u) }) : route.fulfill({ status: 404, body: '' }) })
 const ids: Record<string, string> = { 'oracle.test': 'oracle:ehaa:2425525', 'oracleother.test': 'oracle:ehaa:2425525' }
-const job = (host: string): Job => ({ id: ids[host] || host, source: ids[host] ? 'oracle' : 'greenhouse', company: host, title: 'Test', location: '', url: `https://${host}/`, applyUrl: `https://${host}/`, description: '', region: 'usa', status: 'new' } as unknown as Job)
+const job = (host: string): Job => ({ id: ids[host] || host, source: ids[host] ? 'oracle' : 'greenhouse', company: host, title: 'Test', location: '', url: startUrls[host] || `https://${host}/`, applyUrl: startUrls[host] || `https://${host}/`, description: '', region: 'usa', status: 'new' } as unknown as Job)
 const results: AutoApplyResult[] = []
 const deps = {
   profileDir, shotDir: join(profileDir, 'shots'),
-  prepare: async (id: string) => [job(id), emptyProfile(), emptyResume(), null, 'haiku'] as never,
+  prepare: async (id: string) => [job(id), id.includes('oraclecloud') ? { ...emptyProfile(), email: 'test.user@example.com' } : emptyProfile(), emptyResume(), null, 'haiku'] as never,
   hooks: () => ({ getLogin: async () => null, isKnown: () => false, markKnown: () => {}, autoCreate: false, autoContinue: true, onUpdate: () => {} }),
   onResult: (r: AutoApplyResult) => { results.push(r) }, onProgress: () => {}
 }
+// Last night's evidence for a job must not survive tonight's failure.
+mkdirSync(deps.shotDir, { recursive: true }); writeFileSync(join(deps.shotDir, 'noform_test.html'), 'STALE-LAST-NIGHT')
 const t0 = Date.now()
-const sum = await runAutoApply(Object.keys(pages), deps)
-const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'sso.test': /^flagged: account step needs you \(.*sign-in through another account/,'exists.test': /^flagged: account step needs you \(an account with this email already exists/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/ }
+const only = process.env.IH_AUTOAPPLY_ONLY   // optional: run only the stand-in hosts matching this pattern
+const sum = await runAutoApply(Object.keys(pages).filter(k => !only || new RegExp(only).test(k)), deps)
+const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'sso.test': /^flagged: account step needs you \(.*sign-in through another account/,'exists.test': /^flagged: account step needs you \(an account with this email already exists/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/,
+  // Real captured pages: each used to end in "stuck", "no Submit button found" or a time-out before reaching sign-in / the next page.
+  'ttmtech.wd5.myworkdayjobs.com': /no saved login/, 'stryker.wd1.myworkdayjobs.com': /no saved login/, 'iamgold-iacezv.fa.ocs.oraclecloud.com': /^applied:/, 'iconback.test': /no Submit button found/, 'splide.test': /^applied:/, 'datepick.test': /^applied:/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
+// Every failed job keeps its page HTML next to the screenshot (<same name>.html), whatever the debug setting.
+for (const r of results) if (r.shot) { const h = r.shot.replace(/\.png$/, '.html'); const ok = existsSync(h) && readFileSync(h, 'utf8').length > 50; if (!ok) bad++; if (!ok) console.log(`FAIL ${r.jobId.padEnd(14)} no page HTML saved next to the screenshot`) }
+const stale = results.find(r => r.jobId === 'noform.test')
+if (stale && stale.shot && /STALE-LAST-NIGHT/.test(readFileSync(stale.shot.replace(/\.png$/, '.html'), 'utf8'))) { bad++; console.log('FAIL stale page HTML from an earlier run was left in place') }
+const slow = results.find(r => r.jobId === 'endless.test')
+const okSlow = !slow ? !!only : /^flagged: took longer than .*\(last step: .+, \d+ s in it\)$/.test(`${slow.outcome}: ${slow.reason}`)
+if (!okSlow) bad++
+console.log(`${okSlow ? 'ok  ' : 'FAIL'} time-limit flag names the step: ${slow?.reason}`)
 console.log(`summary ${JSON.stringify(sum)} in ${Math.round((Date.now() - t0) / 1000)}s`)
 // The stop switch ends a run part-way.
 const stopped: AutoApplyResult[] = []

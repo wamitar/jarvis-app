@@ -120,6 +120,19 @@ check('no year taken as code', extract('Verify your email', 'Welcome to the 2027
   check('ai-large: allowed once judged large', usAllowed('Zed Dynamics', 'Columbus, OH'), true)
   check('ai-large: counts as a big employer', isBigEmployer('Zed Dynamics'), true)
   check('ai-large: its US mechanical internship passes the filter', checkJob(job('Zed Dynamics', 'Mechanical Engineering Intern', 'Columbus, OH')).keep, true)
+  // Ontario city names with an explicit other country are not Ontario.
+  const { regionOf } = await import('../src/main/filter.ts')
+  check('region: Peterborough, United Kingdom is uk', regionOf('Peterborough, United Kingdom, United Kingdom'), 'uk')
+  check('region: London, United Kingdom is uk', regionOf('London, United Kingdom'), 'uk')
+  check('region: Hamilton, New Zealand is other', regionOf('Hamilton, New Zealand'), 'other')
+  check('region: Cambridge, UK is uk', regionOf('Cambridge, UK'), 'uk')
+  check('region: Peterborough, ON is ontario', regionOf('Peterborough, ON'), 'ontario')
+  check('region: Hamilton, ON is ontario', regionOf('Hamilton, ON'), 'ontario')
+  check('region: Waterloo, Ontario, Canada is ontario', regionOf('Waterloo, Ontario, Canada'), 'ontario')
+  check('region: London, ON is ontario', regionOf('London, ON'), 'ontario')
+  check('region: bare Toronto is ontario', regionOf('Toronto'), 'ontario')
+  check('filter: Peterborough UK at a lesser-known employer is rejected', checkJob(job('Some Small Co', 'Mechanical Engineering Apprentice', 'Peterborough, United Kingdom')).keep, false)
+  check('filter: Peterborough UK is not tagged ontario', checkJob(job('Some Small Co', 'Mechanical Engineering Apprentice', 'Peterborough, United Kingdom')).region, 'uk')
   setAiLarge([])
 }
 

@@ -19,6 +19,9 @@ refused; work through the steps and finish the report.
 ## What you can and cannot do
 
 - You may read anything in the repo and the evidence folder, and read screenshots (PNG) with the Read tool.
+- Each failed job in the evidence may also have an `html` file next to its screenshot: the page HTML of every frame
+  (it can be large; use Grep or Read with offset/limit). Use it to identify the exact buttons, fields and labels. When
+  the `html` field is set, "no page HTML" is no longer a reason by itself to call a failure unclear.
 - You may edit code in `src/` and offline tests in `scripts/test-*.ts` / `scripts/try-autoapply.ts` (and the stand-in
   pages they use). Nothing else in the repo.
 - You may run: `npx tsc --noEmit -p tsconfig.json`, `npm test` (takes about 3 minutes), single offline test files with
