@@ -37,6 +37,23 @@ import { runAutoApply, skipCurrent } from './apply/autoapply'
 // Tests point IH_USER_DATA at a throwaway folder so they never touch real data.
 app.setPath('userData', process.env.IH_USER_DATA || join(app.getPath('appData'), 'internship-hunter'))
 app.setName('J.A.R.V.I.S.')
+// --self-test (run by scripts/nightly/rebuild.sh on every new build before installing it) only ever runs on a throwaway
+// data folder: refuse it on the real one.
+const SELF_TEST = process.argv.includes('--self-test')
+if (SELF_TEST && !process.env.IH_USER_DATA) { console.log('SELF-TEST FAIL needs IH_USER_DATA (never runs on the real data folder)'); process.exit(3) }
+let selfTestDone = false
+function selfTestFinish(ok: boolean, line: string): void {
+  if (selfTestDone) return
+  selfTestDone = true
+  console.log(`SELF-TEST ${ok ? 'OK' : 'FAIL'} ${line}`)
+  app.exit(ok ? 0 : 1)
+}
+if (SELF_TEST) {
+  // Anything that goes wrong during start-up (a database that will not open, a crash) is a failed self-test, not a hang.
+  setTimeout(() => selfTestFinish(false, 'timed out after 60 s'), 60000)
+  process.on('uncaughtException', e => selfTestFinish(false, `start-up error: ${e.message}`))
+  process.on('unhandledRejection', e => selfTestFinish(false, `start-up error: ${(e as Error)?.message || String(e)}`))
+}
 const NO_USAGE: Usage = { calls: 0, input: 0, output: 0 }
 
 let win: BrowserWindow | null = null
@@ -464,6 +481,37 @@ function handlers(): void {
   h('openExternal', (url: string) => { if (/^https?:\/\//.test(url)) return shell.openExternal(url) })
 }
 
+// The self-test: the database (a copy) opened and migrated, the window loaded hidden, the page drawn and the main
+// process answering the page's first call. Prints one line, SELF-TEST OK or SELF-TEST FAIL <why>, and exits (0 = OK).
+// Nothing is fetched, scored or applied.
+async function selfTest(): Promise<void> {
+  const finish = selfTestFinish
+  try {
+    app.dock?.hide()
+    const jobs = db.listJobs().length
+    const w = new BrowserWindow({ show: false, width: 1280, height: 860,
+      webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false } })
+    win = w
+    w.webContents.on('render-process-gone', (_e, d) => finish(false, `the page crashed (${d.reason})`))
+    w.webContents.on('preload-error', (_e, _p, err) => finish(false, `preload error: ${err.message}`))
+    await w.loadFile(join(__dirname, '../renderer/index.html'))
+    const r = await w.webContents.executeJavaScript(`new Promise(res => {
+      const t0 = Date.now()
+      const go = async () => {
+        const root = document.getElementById('root')
+        if (root && root.children.length && window.api && (root.textContent || '').trim().length > 20) {
+          try { const s = await window.api.getState(); res({ ok: !!s && typeof s === 'object', why: 'getState returned nothing', drawn: (root.textContent || '').length }) }
+          catch (e) { res({ ok: false, why: 'getState failed: ' + (e && e.message) }) }
+        } else if (Date.now() - t0 > 30000) res({ ok: false, why: 'the page never drew' })
+        else setTimeout(go, 250)
+      }
+      go()
+    })`) as { ok: boolean; why?: string; drawn?: number }
+    if (!r.ok) return finish(false, r.why || 'unknown')
+    finish(true, `jobs=${jobs} drawn=${r.drawn}`)
+  } catch (e) { finish(false, (e as Error).message) }
+}
+
 // One copy of the app at a time: two would share the database and the application browser. A second launch (from
 // launchd with --scheduled-run, or a double-click) hands its arguments to the copy already open.
 const startedForSchedule = process.argv.includes(SCHEDULE_FLAG)
@@ -486,6 +534,7 @@ app.whenReady().then(() => {
   setUsageListener(u => { db.kvSet('usage', u); send('usage', u) }, { ...NO_USAGE, calls: db.kvGet('aiCalls', 0), ...db.kvGet<Partial<Usage>>('usage', {}) })
   setActivityListener(a => send('activity', a))
   handlers()
+  if (SELF_TEST) { void selfTest(); return }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
   // Started by the schedule: no window (the Dock icon opens one) and quit when done, unless a window was opened meanwhile.
   if (startedForSchedule) void scheduledRun().finally(() => { if (BrowserWindow.getAllWindows().length === 0) closeBrowser().finally(() => app.quit()) })
