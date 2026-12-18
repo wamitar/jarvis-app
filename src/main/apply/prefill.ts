@@ -1092,6 +1092,138 @@ function withSaved(f: Field, v: Answer['value'] | undefined, p: Profile): Answer
   return i >= 0 ? f.options[i] : v
 }
 
+// ---- Answer clean-up: general mistakes seen in real applications ----
+const HEAR_Q = /\b(hear|heard) (about|of)\b|\bhow did you (find|learn)|\b(referral|application) source\b/i
+const COMPANY_STOP = new Set(['inc', 'incorporated', 'corp', 'corporation', 'ltd', 'limited', 'llc', 'co', 'company', 'group', 'the', 'and', 'of', 'in', 'canada', 'global'])
+/** True for an option that is just the employer's name ("ASML", "Johnson Controls"), which says nothing about where the candidate heard of the job. */
+const isCompanyName = (option: string, company: string): boolean => {
+  const c = norm(company).split(' ').filter(t => t && !COMPANY_STOP.has(t))
+  const o = norm(option).split(' ').filter(t => t && !COMPANY_STOP.has(t))
+  return !!c.length && !!o.length && o.every(t => c.includes(t))
+}
+/**
+ * "How did you hear about us?": the company's careers site, else a job board, else Other. Never the employer's own name.
+ * Returns the AI's answer when it is already one of the options and is not the company's name; '' when only the name fits.
+ */
+function hearAboutAnswer(options: string[], company: string, v: string): string {
+  const real = options.filter(o => o.trim() && !PLACEHOLDER.test(o.trim()))
+  const board = /job board|linkedin|indeed|glassdoor|monster|job site|online job/i
+  const rank = (o: string): number =>
+    isCompanyName(o, company) ? 9
+    : /career|\bjobs?\.|\.com\b|(company|corporate|official|employer)\W+(web)?site|\bcompany web|\bwebsite\b|\bour (site|web)/i.test(o) && !board.test(o) && !/social|referral|employee/i.test(o) ? 1
+    : board.test(o) ? 2
+    : /^\W*other\b/i.test(o) ? 3 : 9
+  if (!real.length) return isCompanyName(v, company) ? 'Company careers website' : v
+  if (v && !isCompanyName(v, company) && real.some(o => norm(o) === norm(v))) return v
+  let best = -1, br = 9
+  real.forEach((o, i) => { const r = rank(o); if (r < br) { br = r; best = i } })
+  return best >= 0 ? real[best] : isCompanyName(v, company) ? '' : v
+}
+const EDU_Q = /\bhighest\b.*\b(education|degree|qualification)|\b(education|degree)\b.*\bhighest\b|\blevel of (education|schooling)|\beducation level\b/i
+/**
+ * "Highest level of education": the candidate is mid-degree, so an option that says so ("Some College", "Currently
+ * enrolled", "Bachelor's (in progress)") is truer than high school. Returns '' when the list has none.
+ */
+function educationInProgressOption(options: string[]): string {
+  const real = options.filter(o => o.trim() && !PLACEHOLDER.test(o.trim()) && !/\b(master|doctor|phd|mba)/i.test(o))
+  const pats = [/some (college|university|post[- ]?secondary)/i, /(currently|presently) (enrolled|pursuing|studying|attending)|\bin[- ]progress\b|\bcurrent student\b|\bpursuing\b|\bincomplete\b|\bunfinished\b|\bnon[- ]?degree\b/i]
+  for (const re of pats) { const o = real.find(x => re.test(x)); if (o) return o }
+  return ''
+}
+/** City / postal code boxes take only their own part: "Ottawa, ON" -> "Ottawa", "K1A 0B1, Ottawa, ON" -> "K1A 0B1". */
+function ownAddressPart(f: Field, v: string): string {
+  const label = (f.label || f.question).trim().replace(/\s*\*$/, '')
+  if (/^(postal( code)?|zip( code)?|post ?code)(\s*[\/(].*)?$/i.test(label)) {
+    const m = v.match(/\b[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d\b|\b\d{5}(-\d{4})?\b/)
+    return m ? m[0] : v
+  }
+  if (/^(city|town)(\s*[\/(].*)?$/i.test(label) && v.includes(',')) return v.split(',')[0].trim() || v
+  return v
+}
+/** Fixes known systematic mistakes in an answer (AI or saved) for one field. Only picks among the form's own options. */
+function polishAnswer(f: Field, v: Answer['value'] | undefined, company: string, citizenship = ''): Answer['value'] | undefined {
+  const text = `${f.question} ${f.label}`
+  if (['radio', 'select', 'dropdown'].includes(f.kind)) { const c = listedCountryAnswer(f, citizenship); if (c) return c }
+  if (typeof v !== 'string') return v
+  if (HEAR_Q.test(text) && ['select', 'radio', 'dropdown', 'combobox', 'text', 'textarea'].includes(f.kind)) return hearAboutAnswer(f.options, company, v)
+  if (EDU_Q.test(text) && f.options.length && ['select', 'radio', 'dropdown', 'combobox'].includes(f.kind)) return educationInProgressOption(f.options) || v
+  if (['text', 'combobox'].includes(f.kind)) return ownAddressPart(f, v)
+  return v
+}
+
+/** Country names the way the profile may spell them, lower-cased; '' marks a value that is not a recognisable country (a demonym, a typo). */
+const COUNTRY_SET: Set<string> = (() => {
+  const out = new Set<string>()
+  try { const dn = new Intl.DisplayNames('en', { type: 'region' }); for (const a of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') for (const b of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') { const n = dn.of(a + b); if (n && n !== a + b) out.add(norm(n)) } } catch { /* no ICU: only the aliases below */ }
+  for (const c of ['north korea', 'syria', 'iran', 'cuba', 'canada', 'united states', 'united kingdom', 'russia', 'china', 'india', 'france', 'germany']) out.add(c)
+  return out
+})()
+const COUNTRY_ALIAS: Record<string, string> = { usa: 'united states', us: 'united states', 'u s': 'united states', 'u s a': 'united states', america: 'united states', 'united states of america': 'united states', uk: 'united kingdom', 'u k': 'united kingdom', 'great britain': 'united kingdom', britain: 'united kingdom', england: 'united kingdom', 'russian federation': 'russia', 'republic of korea': 'south korea', 'dprk': 'north korea', 'democratic people s republic of korea': 'north korea', 'islamic republic of iran': 'iran', 'syrian arab republic': 'syria', 'people s republic of china': 'china', prc: 'china' }
+/** Canonical country names in a text: split on , ; / "and" "or". With strict, an unrecognisable part becomes '' instead of being dropped. */
+function countryNames(text: string, strict = false): string[] {
+  const out: string[] = []
+  for (const part of text.replace(/^\s*countries?\s*:?/i, '').split(/[,;/]|\band\b|\bor\b|\?/i)) {
+    const n = norm(part); if (!n) continue
+    const c = COUNTRY_ALIAS[n] || n
+    if (COUNTRY_SET.has(c)) out.push(c); else if (strict) out.push('')
+  }
+  return out
+}
+/**
+ * Ashby / Greenhouse "Is your most recent country of citizenship or permanent residency one of the following countries:
+ * North Korea; Syria; ...?" is a Yes/No question, not "which country". Answered from the profile's citizenship.
+ * Returns '' when the question is not of that kind or the options are not Yes/No.
+ */
+function listedCountryAnswer(f: Field, citizenship: string): string {
+  const q = `${f.question} ${f.label}`
+  if (!/citizen|permanent resid/i.test(q) || !/(one|any) of the (following|listed|these)|following countries/i.test(q) || !citizenship.trim()) return ''
+  const yes = f.options.find(o => /^yes\b/i.test(o.trim())), no = f.options.find(o => /^no\b/i.test(o.trim()))
+  if (!yes || !no) return ''
+  const listed = new Set(countryNames(q.split(/following countries?\s*:?|one of the following\s*:?|any of the (?:following|listed|these)\s*:?/i).pop() || ''))
+  const mine = countryNames(citizenship, true)
+  // Only a profile made of plain country names gets a confident answer: "Syrian" or "Russian" is not one, so those go the normal way.
+  if (!mine.length || mine.some(c => !c || listed.has(c))) return ''
+  return no
+}
+/** A "Current location" box that suggests places as you type (Lever). */
+const isLocationBox = (f: Field): boolean => /^\s*(current |your |home )?location\b/i.test(f.label || f.question) && !/relocat|preferred|office|willing|work location|where would/i.test(f.label || f.question)
+const UPLOAD_BTN = /^\s*(browse|upload( a| your)?( resume| cv)?(\/cv)?( file)?|attach( a| your)?( resume| cv)?|select( a)? (file|resume|cv)|choose( a)? (file|resume|cv))\s*[.\u2026]*\s*$/i
+/** A button that opens the file dialog for the résumé (Taleo "Browse", SuccessFactors "Upload a Resume"): by its own words, or the words around it. Never cover letters, transcripts, photos. */
+function resumeUploadTrigger(text: string, around: string): boolean {
+  if (!UPLOAD_BTN.test(text)) return false
+  if (/resume|\bcv\b|curriculum/i.test(text)) return true
+  return /resume|\bcv\b|curriculum/i.test(around) && !/cover letter|transcript|portfolio|photo|picture|reference|certificate|additional|other doc/i.test(around)
+}
+/** No file box was found, but a button opens the file dialog: press it and give the dialog the résumé. */
+const uploadedByButton = new WeakSet<Page>()
+/** Upload through a button only once per page, and never when the page already shows the file's name. */
+const shouldUploadByButton = (doneBefore: boolean, bodyText: string, pdfPath: string): boolean => {
+  if (doneBefore) return false
+  const name = pdfPath.split(/[\\/]/).pop() || ''
+  return !(name && bodyText.toLowerCase().includes(name.toLowerCase()))
+}
+async function uploadResumeByButton(p: Page, pdfPath: string, res: PrefillResult): Promise<boolean> {
+  if (!shouldUploadByButton(uploadedByButton.has(p), await p.locator('body').innerText().catch(() => ''), pdfPath)) return false
+  for (const fr of p.frames()) {
+    const cands = await fr.locator('button, [role="button"], a, label, span[class*="upload" i], div[class*="upload" i]').evaluateAll((els: Element[]) => els.map((e, i) => {
+      const r = e.getBoundingClientRect(); const vis = r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'
+      let a: Element | null = e.parentElement, ctx = ''
+      for (let k = 0; a && k < 3 && !ctx; k++, a = a.parentElement) { const t = (a.textContent || '').replace(/\s+/g, ' ').trim(); if (t.length > (e.textContent || '').length + 3 && t.length < 500) ctx = t }
+      return { i, vis, text: (e.textContent || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(), ctx }
+    })).catch(() => [] as { i: number; vis: boolean; text: string; ctx: string }[])
+    const hit = cands.find(c => c.vis && c.text.length < 40 && resumeUploadTrigger(c.text, c.ctx))
+    if (!hit) continue
+    try {
+      const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 4000 }), fr.locator('button, [role="button"], a, label, span[class*="upload" i], div[class*="upload" i]').nth(hit.i).click({ timeout: 3000 })])
+      await chooser.setFiles(noteUpload(pdfPath))
+      uploadedByButton.add(p)
+      res.filled.push('Resume PDF attached (through the page\'s upload button)')
+      return true
+    } catch { /* no file dialog opened: the next frame */ }
+  }
+  return false
+}
+
 /**
  * Asks the AI for every field's answer. `retry` marks a second look at required fields that are still empty: each
  * id maps to what happened the first time, and the AI is told the form cannot be sent until they are answered.
@@ -1163,11 +1295,11 @@ How to answer:
 - Be lenient: tick or say Yes to consent, acknowledgement, privacy, "I certify", "I understand", terms and conditions, text (SMS) message, recruiting-communication and job-alert questions. When unsure whether to agree to something, agree.
 - Preferred method of contact: Email.
 - AI screening, AI interviews or automated/AI evaluation of the application: answer No (opt out) whenever the form offers the choice.
-- "How did you hear about us?": always the company's careers website. Pick the option closest to that ("Careers Website", "Company Website", "Corporate Website", "Career Site"); for a free-text box or a "please specify" box write "Company careers website". Only if no such option exists, pick a job board, then "Other".
+- "How did you hear about us?": always the company's careers website. Pick the option closest to that ("Careers Website", "Company Website", "Corporate Website", "Career Site"); for a free-text box or a "please specify" box write "Company careers website". Only if no such option exists, pick a job board, then "Other". NEVER answer with the company's own name by itself.\n- City, postal / ZIP code, province and address boxes: each gets only its own part (city "Ottawa", not "Ottawa, ON"; postal code alone, with no city after it).
 - ${studyRule(profile.major)}
 - School: the school in candidate_facts. Degree being pursued: the bachelor's degree option ("Bachelor's", "Bachelor of Engineering", "BEng", "BS").
 - Education dates: start = when the candidate started university (work it out from the expected graduation and a 4-year program if not given); end / graduation = the expected graduation in candidate_facts. A separate month field gets the month (e.g. "April"), a year field the year (e.g. "2029").
-- "Highest level of education completed": the candidate has NOT finished a degree yet; pick high school / secondary (or the closest "some college / currently enrolled" option).
+- "Highest level of education completed": the candidate has NOT finished a degree yet; pick the option for a degree in progress ("Some College / University", "Currently enrolled", "Bachelor's (in progress)"); only if the list has none, high school / secondary. Never a completed bachelor's or higher.
 - Year of study / class standing: work it out from the expected graduation (e.g. graduating in 2029 from a 4-year program means second year in the 2026-27 school year: "Sophomore" or "2nd year").
 - Never answer with a placeholder option such as "No Selection" or "Select one". If no real option fits an optional question, leave that field out; for a required one pick the closest real option.
 - Age ("18 or older?"): Yes.
@@ -1326,6 +1458,25 @@ function plainAddress(a: string): { line1: string; line2: string } {
 /** True when this box should get the plain form: Oracle always, any site once it has complained about characters. */
 const plainOnly = (f: Field, url: string): boolean => isOracleUrl(url) || /special char|not allowed|invalid char/i.test(f.error || '')
 
+/**
+ * A "Current location" box with suggestions (Lever): types the city, waits a few seconds for the list, picks the place
+ * that starts with it, and otherwise leaves the typed city and moves on. Never waits longer than about 12 seconds.
+ */
+async function typeLocation(frame: Frame, loc: Locator, value: string, res: PrefillResult, label: string): Promise<void> {
+  const city = value.split(',')[0].trim() || value
+  const work = (async (): Promise<string> => {
+    await loc.click({ timeout: 2500 }).catch(() => loc.focus())
+    await clearSearch(loc)
+    await loc.pressSequentially(city, { delay: 25 })
+    await frame.locator(OPT + ':visible, .dropdown-results li:visible, [class*="location" i] [class*="result" i]:visible').first().waitFor({ state: 'visible', timeout: 3500 }).catch(() => {})
+    const picked = await clickOption(frame, city, o => o.findIndex(t => norm(t).startsWith(norm(city)))).catch(() => null)
+    return picked || ''
+  })()
+  const got = await Promise.race([work, new Promise<string>(r => setTimeout(() => r(''), 12_000))])
+  if (!got) await loc.evaluate((e: HTMLElement) => e.blur()).catch(() => {})
+  res.filled.push(`${label}: ${got || city}`)
+}
+
 async function applyAnswer(x: Located, value: Answer['value'], workday: boolean, res: PrefillResult): Promise<void> {
   const { frame, f } = x
   const loc = frame.locator(`[data-ih-idx="${f.idx}"]`)
@@ -1335,6 +1486,7 @@ async function applyAnswer(x: Located, value: Answer['value'], workday: boolean,
   switch (f.kind) {
     case 'text': case 'textarea': {
       if (!text.trim()) return
+      if (f.kind === 'text' && isLocationBox(f)) { await typeLocation(frame, loc.first(), text, res, label); return }
       const v = f.maxLength && text.length > f.maxLength ? text.slice(0, f.maxLength) : text
       await typeInto(loc.first(), v, workday)
       if (f.kind === 'textarea' || v.length > 80) res.drafted.push({ question: (f.question || f.label).slice(0, 120), answer: v })
@@ -1797,6 +1949,7 @@ const ownValue = (own: [RegExp, string][], label: string): string => own.find(([
 async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tailored: Tailored | null, model: string, label: string, redo: boolean): Promise<PrefillResult> {
   const res = blank(label)
   const whys = new Map<number, string>()
+  await detectWorkday(p)
   const workday = isWorkdayUrl(p.url())
   await dismissCookies(p)
   const attempted = new Set<string>()
@@ -1853,6 +2006,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
     if (fixed) { await p.waitForTimeout(400); fields = await collectAll(p) }
   }
   await attachFiles(fields, tailored, res)
+  if (tailored?.pdfPath && !workday && !fields.some(x => x.f.kind === 'file') && !res.filled.some(x => /Resume PDF attached/.test(x)) && (await uploadResumeByButton(p, tailored.pdfPath, res))) { await p.waitForTimeout(1500); fields = await collectAll(p) }
   if (!workday && (await p.locator('.attachmentField').count().catch(() => 0))) await attachSuccessFactorsFiles(p, job, tailored, res)
   if (tailored?.pdfPath && fields.some(x => x.f.kind === 'file')) { await p.waitForTimeout(1500); fields = await collectAll(p) }   // uploads can autofill and re-render
 
@@ -1960,7 +2114,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
           await x.frame.locator(`[id="${r}"]`).first().click({ timeout: 2000 }).catch(() => {})
           await p.waitForTimeout(600)
         }
-      let v = mustTick(x.f) ? true : withSaved(x.f, answers.get(x.f.idx), profile)
+      let v = mustTick(x.f) ? true : polishAnswer(x.f, withSaved(x.f, answers.get(x.f.idx), profile), job.company, profile.citizenship)
       // A required postal code or city is the candidate's own (the AI has left Oracle's postal and city pickers blank).
       if ((v === undefined || v === '') && x.f.required && ['text', 'combobox'].includes(x.f.kind) && /postal|zip|\bcity\b/i.test(x.f.label)) v = ruleAnswer(x.f, profile, job) || v
       if (v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length)) { if (x.f.required) tried.set(x.key, 'left blank'); continue }
@@ -1989,7 +2143,7 @@ async function fillPage(p: Page, job: Job, profile: Profile, resume: Resume, tai
     catch (e) { if (e instanceof StoppedError) throw e; break }
     for (const x of left) {
       checkStop()
-      let v = mustTick(x.f) ? true : withSaved(x.f, answers.get(x.f.idx), profile)
+      let v = mustTick(x.f) ? true : polishAnswer(x.f, withSaved(x.f, answers.get(x.f.idx), profile), job.company, profile.citizenship)
       // The site objects to characters in an address line: the plain form is the candidate's own address, not the AI's guess.
       if (x.f.kind === 'text' && /special char|not allowed|invalid char/i.test(x.f.error || '') && ADDR1.test(x.f.label.trim())) {
         const pa = plainAddress(profile.address); v = pa.line1 || v
@@ -2048,7 +2202,19 @@ type Args = [Job, Profile, Resume, Tailored | null, string]
 const WD_HOST = /\.(myworkdayjobs|myworkdaysite)\.com$/i
 const testHost = process.env.IH_USER_DATA ? process.env.IH_WD_TEST_HOST : undefined
 const hostOf = (u: string): string => { try { return new URL(u).hostname } catch { return '' } }
-export const isWorkdayUrl = (u: string): boolean => { const h = hostOf(u); return WD_HOST.test(h) || (!!testHost && h === testHost) }
+// Workday's own pages served from an employer's domain (careers.rtx.com): found by the page's own markers, then remembered by host.
+const wdHosts = new Set<string>()
+export const isWorkdayUrl = (u: string): boolean => { const h = hostOf(u); return WD_HOST.test(h) || wdHosts.has(h) || (!!testHost && h === testHost) }
+const WD_MARKERS = ['applyManually', 'autofillWithResume', 'pageFooterNextButton', 'signInSubmitButton', 'createAccountSubmitButton', 'jobPostingHeader'].map(id => `[data-automation-id="${id}"]`).join(', ')
+/** Looks for Workday's page markers on a custom domain and remembers the host, so isWorkdayUrl is true for it from then on. */
+export async function detectWorkday(p: Page): Promise<boolean> {
+  const h = hostOf(p.url())
+  if (!h || isWorkdayUrl(p.url())) return !!h
+  if (!(await p.locator(WD_MARKERS).first().count().catch(() => 0))) return false
+  wdHosts.add(h); return true
+}
+/** The key a saved login and refused-login memory use: the tenant name on Workday's own hosts ("acme"), the whole host on a custom domain. */
+export const tenantOf = (u: string): string => { const h = hostOf(u); return WD_HOST.test(h) ? h.split('.')[0] : h }
 const wd = (id: string): string => `[data-automation-id="${id}"]`
 const triedCreate = new Set<string>()
 /** Employers where a refused sign-in already led to one Create Account try in this run. */
@@ -2105,8 +2271,16 @@ const cleanWdError = (text: string, names: Iterable<string> = uploadedNames): st
   t = t.replace(/\s+/g, ' ').trim()
   return /[\p{L}\p{N}]/u.test(t) ? t : ''
 }
-const wdError = async (p: Page): Promise<string> =>
-  (await p.locator(`${wd('errorMessage')}, ${wd('inputAlert')}, [role="alert"]`).allInnerTexts().catch(() => [] as string[])).map(t => cleanWdError(t)).filter(Boolean).join(' ').slice(0, 200)
+/** Workday's red "Errors Found" box at the top of a refused page: its lines ("Error - Page Error VPS|...") are the real error. */
+const wdBanner = (p: Page): Promise<string> => p.evaluate(() => {
+  const h = Array.from(document.querySelectorAll('*')).find(e => !e.children.length && /^\s*Errors? Found\s*$/i.test(e.textContent || ''))
+  for (let a = h?.parentElement || null, k = 0; a && k < 5; a = a.parentElement, k++) { const t = (a as HTMLElement).innerText || ''; if (/\bError\b.+/s.test(t.replace(/Errors? Found/i, ''))) return t.replace(/Errors? Found/i, ' ').replace(/\s+/g, ' ').trim() }
+  return ''
+}).catch(() => '')
+const wdError = async (p: Page): Promise<string> => {
+  const found = [await wdBanner(p), ...(await p.locator(`${wd('errorMessage')}, ${wd('inputAlert')}, [role="alert"]`).allInnerTexts().catch(() => [] as string[]))].map(t => cleanWdError(t)).filter(Boolean)
+  return [...new Set(found)].join(' ').slice(0, 200)
+}
 
 /** Switches Workday's account page from "Create Account" to "Sign In". */
 async function toSignIn(p: Page): Promise<void> {
@@ -2267,7 +2441,7 @@ async function openEmailSignIn(p: Page): Promise<boolean> {
 
 async function workdayStep(p: Page, args: Args, hooks: WorkdayHooks): Promise<PrefillResult> {
   const [job, profile, resume, tailored, model] = args
-  const tenant = hostOf(p.url()).split('.')[0]
+  const tenant = tenantOf(p.url())
   // Workday's own "Something went wrong, please refresh" page: refresh once and let the watcher carry on.
   if (await p.getByText(/^Something went wrong$/).first().isVisible().catch(() => false)) {
     await p.reload({ waitUntil: 'domcontentloaded' }).catch(() => {})
@@ -2371,7 +2545,7 @@ async function watchWorkday(p: Page, args: Args, hooks: WorkdayHooks): Promise<v
     try {
       const sig = isWorkdayUrl(p.url()) ? await signature(p) : ''
       // A sign-in page that is still showing after a try gets another go (up to three), so one slow login never stalls the run.
-      if (sig && done.has(sig) && /\|pw[1-9]/.test(sig) && (authTries.get(sig) || 0) < 3 && !loginRejected.has(hostOf(p.url()).split('.')[0])) {
+      if (sig && done.has(sig) && /\|pw[1-9]/.test(sig) && (authTries.get(sig) || 0) < 3 && !loginRejected.has(tenantOf(p.url()))) {
         await p.waitForTimeout(6000)
         if ((await signature(p)) === sig && (await pwVisible(p))) done.delete(sig)
       }
@@ -2658,6 +2832,7 @@ export async function prefill(profileDir: string, args: Args, hooks: WorkdayHook
   const p = await getPage(profileDir)
   await p.goto(job.applyUrl || job.url, { waitUntil: 'domcontentloaded', timeout: 45_000 })
   await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
+  await detectWorkday(p)
   if (!isWorkdayUrl(p.url()) && (await waitForSuccessFactorsJobPage(p))) {
     const res = await successFactorsApply(p)
     void watchApplication(p, args, hooks)
@@ -2684,12 +2859,13 @@ export async function fillAgain(args: Args, hooks: WorkdayHooks): Promise<Prefil
   const p = pages[pages.length - 1]
   if (!p) throw new Error('The application browser has no open page.')
   page = p
+  await detectWorkday(p)
   if (!isWorkdayUrl(p.url()) && (await pwVisible(p))) return siteSignIn(p, hooks, args[1])
   return isWorkdayUrl(p.url()) ? workdayStep(p, args, hooks) : fillCurrentPage(p, ...args)
 }
 
 /** For tests: fill whatever page is open, without the Workday walk. */
-export const _test = { cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, studyBroader, pickStudy, guardStudy, isStudy, withSaved, ruleAnswer, RULES, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
+export const _test = { shouldUploadByButton, detectWorkday, tenantOf, resumeUploadTrigger, isLocationBox, listedCountryAnswer, hearAboutAnswer, educationInProgressOption, ownAddressPart, polishAnswer, cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, studyBroader, pickStudy, guardStudy, isStudy, withSaved, ruleAnswer, RULES, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
 
 /** A fresh tab in the application browser, for auto-apply. */
 async function newTab(profileDir: string, hidden = false): Promise<Page> {
@@ -2701,4 +2877,4 @@ const openPages = (): Page[] => (context?.pages() || []).filter(x => !x.isClosed
 
 /** The pieces auto-apply drives directly. */
 export const forAutoApply = { setFillDeadline, dismissCookies, forgetRejected, minimize, newTab, openPages, workdayStep, successFactorsApply, waitForSuccessFactorsJobPage, siteSignIn, fillCurrentPage, guardSubmit,
-  pwVisible, wdError, signature, isWorkdayUrl, collectAll, wd: (id: string): string => wd(id), stopWatching }
+  pwVisible, wdError, signature, isWorkdayUrl, detectWorkday, tenantOf, collectAll, wd: (id: string): string => wd(id), stopWatching }
