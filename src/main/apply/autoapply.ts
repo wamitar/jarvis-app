@@ -419,7 +419,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
   }
   if (/[?&]error=true|\/jobs\/?$|job.?not.?found|404/i.test(start.url()) || CLOSED.test(await bodyText(start)))
     throw new Flag('the posting has closed')
-  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0, unreadTried = false
+  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0, unreadTried = false, manualClicks = 0
   const started = Date.now()
   const opened = new Set(A.openPages())
   const myToken = jobToken
@@ -605,6 +605,16 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
         let sub = 0
         for (const f of p.frames()) sub += await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: REVIEW_SUBMIT }).count().catch(() => 0)
         if (sub > 0) { setPage('Review & submit'); await submitFinal(p, false, deadline, job); return }
+      }
+      // Oracle Cloud's "Let's make this quick" page: take the "manually" link (never Apply With LinkedIn/Indeed or the resume drop box).
+      if (/\.oraclecloud\.com$/i.test(host) && manualClicks < 2) {
+        const manual = p.locator('a.quick-apply-flow__manually--link').locator('visible=true').first()
+        if (await manual.count().catch(() => 0)) {
+          manualClicks++
+          setPage('Application page (manual entry)')
+          await manual.click({ timeout: 5000 }).catch(() => {})
+          await p.waitForTimeout(3000); continue
+        }
       }
       // Some job pages need an Apply click first.
       // Never on a page that is itself a form (a resume-only form ends with an "Apply" button that sends it): there,
