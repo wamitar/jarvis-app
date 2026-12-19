@@ -32,13 +32,13 @@ const DRY = !!process.env.IH_AUTOAPPLY_DRYRUN
 const limitText = (): string => { const s = Math.round(LIMIT_MS / 1000); return s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} seconds` }
 
 // Only ever checked after the app pressed Submit: job pages often say "thank you for your interest".
-const CONFIRMED = /thank you for (applying|your (job )?application|submitting)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|complete)|successfully (submitted|applied)|we('ve| have) received your application|you('ve| have) (successfully )?applied|your application is (complete|on its way)/i
+const CONFIRMED = /thank you for (applying|your (job )?application|submitting)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|complete)|successfully (submitted|applied)|we('ve| have) received your application|you('ve| have) (successfully )?applied|your application is (complete|on its way)|appreciate your interest in [^.!]{0,80}\bposition for which you applied/i
 // A posting taken down. Workday shows its "doesn't exist" page only after loading, so this is checked on every look.
 const CLOSED = /job (is )?no longer (available|open|accepting)|no longer accepting (applications|applicants|candidates)|position has been filled|this job (posting )?(has )?(closed|expired)|page (you|you're|you are) looking for (doesn't|does not|no longer|can't|cannot)|page (you|you're|you are) looking for|job cannot be viewed at this time|(deleted|removed) or is no longer available for application/i
 const ALREADY_APPLIED = /(^|[.!?*:]\s+|[.!?*]|\b(looks|seems) like |records show (that )?)\s*(you('ve| have) already (applied|submitted)|you have an? (existing|previous) application (for|to) this|already (submitted|applied) (for|to) this (job|position|requisition|role))/im
 const ALREADY_LOOSE = /you('ve| have) already (applied|submitted)|already (applied|submitted) (for|to) this/i
 /** A page that refuses or cannot serve the app (an edge "Access Denied", an outage notice): not a missing form, so the job must not be removed. */
-const BLOCKED = /^\s*access denied\b|you don'?t have permission to access .{0,200} on this server|unexpected system disruption|we are experiencing (an unexpected|technical)/i
+const BLOCKED = /^\s*access denied\b|you don'?t have permission to access .{0,200} on this server|unexpected system disruption|we are experiencing (an unexpected|technical)|the request could not be satisfied|\b50[234] (gateway time-?out|bad gateway|service (temporarily )?unavailable)|^\s*service (temporarily )?unavailable\b/i
 /** The address a site sends the browser to after Submit, read as a confirmation: its path only (never the host: "successfactors" is not "success"). */
 const confirmUrl = (u: string): boolean => {
   let path = ''
@@ -127,11 +127,11 @@ const CODE_INPUT = 'input[autocomplete="one-time-code"], input[name*="code" i], 
  * Returns what was done ('code' or 'link'), or '' when Gmail is not connected or nothing usable arrived.
  */
 async function verifyByEmail(p: Page, since: number, hint: string, olderSince = 0, waitMs = 90_000): Promise<'code' | 'link' | ''> {
-  if (!gmail.connected()) return ''
+  if (!mailHooks.connected()) return ''
   // New mail first (waiting for it to arrive). Only a link (never a code) may come from an older email: Workday's
   // confirm-your-account link from a run that created the account earlier.
-  let v = await gmail.findVerification({ since, hint, waitMs }).catch(() => null)
-  if (!v && olderSince) { const old = await gmail.findVerification({ since: olderSince, hint, waitMs: 0 }).catch(() => null); if (old?.link) v = { ...old, code: undefined } }
+  let v = await mailHooks.find({ since, hint, waitMs }).catch(() => null)
+  if (!v && olderSince) { const old = await mailHooks.find({ since: olderSince, hint, waitMs: 0 }).catch(() => null); if (old?.link) v = { ...old, code: undefined } }
   if (!v) return ''
   if (v.code) {
     // Some sites split the code into one box per character (marked maxlength=1, or just one box per digit: Oracle).
@@ -170,6 +170,8 @@ async function verifyByEmail(p: Page, since: number, hint: string, olderSince = 
   return ''
 }
 
+/** A company name as a mail-search hint: "The Manitowoc Company" gives "manitowoc" (never empty when the name has a real word). */
+const hintOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(w => w && !/^(the|inc|llc|ltd|limited|corp|corporation|company|co|group|holdings|technologies|technology|plc|gmbh)$/.test(w))[0] || name.toLowerCase().replace(/[^a-z0-9]/g, '')
 /** The Gmail lookups behind the security-code step after Submit; the offline tests swap in a stand-in. */
 export const mailHooks = {
   connected: (): boolean => gmail.connected(),
@@ -206,6 +208,44 @@ async function enterSecurityCode(p: Page, boxes: Locator, since: number, deadlin
   if (n !== code.length) return ''
   usedCodes.add(code)
   // Typed key by key: each box moves on to the next by itself.
+  for (let i = 0; i < n; i++) { await boxes.nth(i).click({ timeout: 2000 }).catch(() => {}); await boxes.nth(i).fill('').catch(() => {}); await boxes.nth(i).pressSequentially(code[i], { delay: 40 }) }
+  return code
+}
+
+/** A code the site sent by text message (Oracle: "We've sent a verification code as SMS to: +1 ..."): the app cannot read texts. */
+const SMS_CODE = /(code|passcode|pin)\b[^.]{0,40}\b(as an? |by |via |in an? )?(sms|text message)\b|(sms|text message)[^.]{0,60}\bcode/i
+const EMAIL_CODE = /sent to (this|your|the) e-?mail|to (this|your|the) e-?mail address|by e-?mail|via e-?mail/i
+const smsOnly = (text: string): boolean => SMS_CODE.test(text) && !EMAIL_CODE.test(text)
+const SMS_FLAG = 'email verification needed: the site sent its code by text message (SMS) to your phone, which the app cannot read: type it in yourself in the app\'s browser'
+const RESEND = /^\s*(send (a )?new code|resend( (the )?code)?|send code again|get a new code)\s*$/i
+/** Oracle's six one-digit code boxes ("Confirm Your Identity", or "You're almost done" after Submit); null when not shown. */
+async function oraclePinBoxes(p: Page): Promise<Locator | null> {
+  const boxes = p.locator('input.pin-code-input__input').locator('visible=true')
+  return (await boxes.count().catch(() => 0)) >= 4 ? boxes : null
+}
+/**
+ * Reads the code Oracle emailed (any sender: the mail comes from *.cloud.oracle.com, oraclecloud.com or the employer's own
+ * domain, so only the time and the code count, never the sender) and types it. The code can take a few minutes: after
+ * 100 s without mail "Send New Code" is pressed once, and from then on only mail sent after that request is read.
+ * Returns the code typed, or '' when none arrived.
+ */
+async function enterOraclePin(p: Page, boxes: Locator, since: number, deadline: number, company = ''): Promise<string> {
+  if (!mailHooks.connected()) return ''
+  const start = Date.now(), end = Math.min(start + 270_000, deadline - 15_000)
+  const n = await boxes.count().catch(() => 0)
+  let from = since, resent = false, code = ''
+  for (;;) {
+    const v = await mailHooks.find({ since: from, hint: '', waitMs: 0 }).catch(() => null)
+    // Mail that is plainly Oracle's (its domains, "Confirm your identity") or names the employer is taken at once; any other
+    // mail with a code only after 60 s of waiting, so another site's code is not typed while the right one is on its way.
+    const co = hintOf(company)
+    const sure = !!v && (/oraclecloud\.com|oracle\.com|oracle/i.test(v.from) || /confirm your identity/i.test(v.subject) || (!!co && `${v.from} ${v.subject}`.toLowerCase().replace(/[^a-z0-9]/g, '').includes(co)))
+    if (v?.code && v.code.length === n && !usedCodes.has(v.code) && (sure || Date.now() - start > 60_000)) { code = v.code; break }
+    if (Date.now() >= end) return ''
+    if (!resent && Date.now() - start > 100_000) { resent = true; from = Date.now() - 5000; await pressByText(p, RESEND).catch(() => false) }
+    await p.waitForTimeout(5000)
+  }
+  usedCodes.add(code)
   for (let i = 0; i < n; i++) { await boxes.nth(i).click({ timeout: 2000 }).catch(() => {}); await boxes.nth(i).fill('').catch(() => {}); await boxes.nth(i).pressSequentially(code[i], { delay: 40 }) }
   return code
 }
@@ -335,7 +375,7 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) return true
     return false
   }
-  let coded = ''
+  let coded = '', pinned = '', pinnedAt = 0
   // Oracle Recruiting Cloud lands on the candidate profile, whose applications list shows "<requisition> ... Applied on <date>" for this job.
   const req = job.id.startsWith('oracle:') ? job.id.split(':').pop()!.replace(/\W/g, '') : ''
   const oracleListed = req ? new RegExp(`\\b${req}\\b[\\s\\S]{0,30}?(applied on|under consideration)`, 'i') : null
@@ -354,6 +394,19 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
       await p.waitForTimeout(4000)
       if (!(await pressByText(p, SUBMIT_TEXT))) throw new Flag('the site said: "There was an error processing your application. Please try again." and the Submit button was gone')
       retriedAt = Date.now()
+      continue
+    }
+    // Oracle: after Submit, "You're almost done": a six-digit code emailed to the person (or texted: then it is theirs to type).
+    const pin = /\.oraclecloud\.com$/i.test(new URL(p.url()).hostname) ? await oraclePinBoxes(p) : null
+    if (pin) {
+      if (pinned) { if (Date.now() - pinnedAt > 20_000) throw new Flag('no confirmation after typing the emailed code and pressing Verify'); continue }
+      if (smsOnly(text)) throw new Flag(SMS_FLAG)
+      pinned = await enterOraclePin(p, pin, pressedAt, deadline, job.company)
+      if (!pinned) throw new Flag(mailHooks.connected() ? 'email verification needed (the emailed code did not arrive in Gmail, even after asking for a new one)' : 'email verification needed: the site emailed a code to type in: connect Gmail in Settings so the app can read it')
+      pinnedAt = Date.now()
+      await p.waitForTimeout(500)
+      await pressByText(p, /^\s*(verify|submit|confirm|continue|done)\s*$/i).catch(() => false)
+      i = 0
       continue
     }
     // Greenhouse: "A verification code was sent to ... enter the 8-character code": read it from Gmail, type it, submit again.
@@ -419,7 +472,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
   }
   if (/[?&]error=true|\/jobs\/?$|job.?not.?found|404/i.test(start.url()) || CLOSED.test(await bodyText(start)))
     throw new Flag('the posting has closed')
-  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0, unreadTried = false, manualClicks = 0
+  let lastSig = '', same = 0, filledHere = '', mailTries = 0, glitches = 0, emailSteps = 0, sfReset = false, pagesFilled = 0, unreadTried = false, manualClicks = 0, noThanks = 0, oracleReloaded = false
   const started = Date.now()
   const opened = new Set(A.openPages())
   const myToken = jobToken
@@ -459,6 +512,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
     if (/are you still with us|session (will )?(expire|end)s? (soon|automatically|in)/i.test(text)) await pressByText(p, /^\s*(continue working|stay signed in|continue session|keep (me )?(signed|logged) in|i'?m still here)\s*$/i).catch(() => false)
     // A code or link screen is small: a full form that merely has a "Verify your Email" (retype it) box is not one.
     if (VERIFY_EMAIL.test(text) && !(await A.pwVisible(p)) && isCodeScreen((await A.collectAll(p).catch(() => [])).filter(x => x.f.kind !== 'file').map(x => `${x.f.label} ${x.f.question} ${x.f.name}`))) {
+      if (smsOnly(text)) throw new Flag(SMS_FLAG)
       if (mailTries < 2) { mailTries++; setPage('Email verification (checking Gmail)'); await A.detectWorkday(p).catch(() => false); const wdTenant = A.isWorkdayUrl(p.url()) ? A.tenantOf(p.url()) : ''
         // Workday's confirm-your-account email may be from an earlier run, so for Workday two weeks of mail count.
         const room = (ms: number): number => Math.max(0, Math.min(ms, deadline - Date.now() - 60_000))
@@ -468,10 +522,10 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
         // only mail sent after the new request so an expired or wrong code is never typed again.
         {
           const asked = Date.now() - 5000
-          await pressByText(p, /^\s*(send (a )?new code|resend( (the )?code)?|send code again|get a new code)\s*$/i).catch(() => false)
+          await pressByText(p, RESEND).catch(() => false)
           if (room(300_000) > 0 && (await verifyByEmail(p, asked, wdTenant, 0, room(300_000)))) { same = 0; lastSig = ''; continue }
         } }
-      throw new Flag(gmail.connected() ? 'email verification needed (no usable email arrived in Gmail)' : 'email verification needed')
+      throw new Flag(mailHooks.connected() ? 'email verification needed (no usable email arrived in Gmail)' : 'email verification needed')
     }
     await A.detectWorkday(p).catch(() => false)
     const workday = A.isWorkdayUrl(p.url())
@@ -550,20 +604,48 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       if (r.filled.length) say(stepText(r))
       if (process.env.IH_AUTOAPPLY_DEBUG) console.log(`[auto-apply] sign-in ${p.url().slice(0, 120)} | ${r.page} | ${r.filled.join(', ')} | ${r.note.slice(0, 200)}`)
       const why = blockingNote(r.note) || (/yourself/i.test(r.note) ? `account step needs you (${r.note.replace(/\s+/g, ' ').slice(0, 140)})` : '')
+      // An account the app just created: the site's verification email (a link or a code) is read from Gmail, once per job.
+      if (why === 'email verification needed' && mailTries < 2) {
+        mailTries++
+        setPage('Email verification (checking Gmail)')
+        const labels = host.split('.').filter(x => !/^(www|careers?|jobs?|apply|recruiting|talent|ats|hire|work|myworkdayjobs|com|org|net|co|ca|us|uk)$/i.test(x))
+        if (await verifyByEmail(p, started - 2 * 60_000, [labels[0], hintOf(job.company)].filter(Boolean).join('|') || hintOf(job.company), 0,   /* host label or employer name: shared ATS hosts (phh.tbe.taleo.net) carry no employer name */ Math.max(0, Math.min(90_000, deadline - Date.now() - 60_000)))) { same = 0; lastSig = ''; continue }
+      }
       if (why) throw new Flag(why)
       await p.waitForTimeout(2500)
       continue
     }
-    const fields = await A.collectAll(p)
+    // A chat assistant's "Ask anything" box (Phenom's footer bot) is not part of any application.
+    const CHAT_BOX = /chat-?bot|ask anything|virtual (assistant|recruiter)/i
+    // A "Join our Talent Community" box in front of the job (Symphony Talent): skip it with its "No thanks, continue to apply" link, never join.
+    if (noThanks < 3 && /talent (community|network)/i.test(text) && await pressByText(p, /^\s*(no,? thanks?,?( continue( to apply| to (the )?application)?)?|skip( this)?( step)?( and)? continue( to apply| to (the )?application)?|continue (to apply )?without (joining|signing up))\s*$/i, true).catch(() => false)) {
+      noThanks++; setPage('Job page (skipping the talent community)'); await p.waitForTimeout(3000); same = 0; lastSig = ''; continue
+    }
+    const fields = (await A.collectAll(p)).filter(x => !CHAT_BOX.test(`${x.f.label} ${x.f.question} ${x.f.name}`))
+    // Nothing but a talent-community / mailing-list sign-up (no resume, phone or address): never an application, and the app never joins one.
+    if (fields.length && /join (the |our |in )?[^.]{0,60}talent (community|network)/i.test(text) && fields.every(x => x.f.kind !== 'file' && !/phone|resume|cv\b|cover letter|address line|street/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`)))
+      throw new Flag('this page is only a talent-community sign-up and the app found no way past it (it never joins mailing lists): apply yourself')
     // A careers listing whose only form is a job-alert / newsletter sign-up (the posting moved): never an application.
     // An application always asks for a name, phone, resume or the like.
     // Needs alert wording, a Subscribe/Sign up/Add button, no file input, no sign-in wording (the email-first sign-in path
     // keeps its lone Email box) and no personal-detail fields.
-    if (fields.length && /sign up for (our )?(job )?alerts?|job alerts?|newsletter|subscribe/i.test(text) && !/\b(sign in|log ?in|create (an |your )?account)\b/i.test(text) &&
-      fields.every(x => x.f.kind !== 'file' && !/first|last|full name|phone|resume|cv\b|cover letter|address/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))) {
-      let alertBtn = 0
-      for (const f of p.frames()) alertBtn += await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /^\s*(subscribe|sign up|create (an? )?alert|add)\s*$/i }).count().catch(() => 0)
-      if (alertBtn > 0) throw new Flag('the link led to a careers page with only a job-alert sign-up (the posting was not found); the app did not subscribe to anything')
+    // A job page can carry an alert box beside its own Apply button (Phenom: "Get notified for similar jobs", a lone email box
+    // and a button just called "Submit"): then Apply is pressed, and the box is never filled or submitted.
+    let alertPage = false
+    const strongAlert = /sign up to receive job alerts|get notified for similar jobs/i.test(text)
+    if (fields.length && ((/sign up for (our )?(job )?alerts?|job alerts?|newsletter|subscribe/i.test(text) && !/\b(sign in|log ?in|create (an |your )?account)\b/i.test(text)) || strongAlert) &&
+      fields.every(x => x.f.kind !== 'file' && !/first|last|full name|phone|resume|cv\b|cover letter|(?<!e-?mail )address/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))) {
+      let alertBtn = 0, applyBtn = 0
+      const alertText = strongAlert ? /^\s*(subscribe|sign up|create (an? )?alert|add|submit|join( now)?|notify me)\s*$/i : /^\s*(subscribe|sign up|create (an? )?alert|add)\s*$/i
+      for (const f of p.frames()) {
+        alertBtn += await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: alertText }).count().catch(() => 0)
+        applyBtn += await f.locator('button, a[href], [role="button"]').locator('visible=true').filter({ hasText: APPLY_TEXT }).count().catch(() => 0)
+      }
+      if (alertBtn > 0) alertPage = true
+      // A page that reads like a job posting but whose Apply button the app cannot find is not a dead end: it stays (no removal).
+      if (alertBtn > 0 && !applyBtn) throw new Flag(/responsibilit|qualifications|requirements|job (description|id)|about the (role|job)|what you('ll| will) (do|bring)/i.test(text)
+        ? 'the page shows a job-alert box and no Apply button the app could find: apply yourself'
+        : 'the link led to a careers page with only a job-alert sign-up (the posting was not found); the app did not subscribe to anything')
     }
     // One input plus a resume upload and a Next/Submit button is still a form page (Scout Talent's "Source / Documents upload").
     const nonFile = fields.filter(x => x.f.kind !== 'file').length
@@ -575,6 +657,12 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       (await p.locator('[class*="apply-flow-profile-item-tile"], .beautiful-timeline-item').locator('visible=true').count().catch(() => 0)) > 0 &&
       (await p.locator('button, [role="button"]').locator('visible=true').filter({ hasText: NEXT_TEXT }).count().catch(() => 0)) > 0
     if (tilesPage) formPage = true
+    // One required question drawn as choices (Amazon's "Job-specific questions": a Yes/No radio and Continue) is a form page too.
+    // A lone text box is not: that is the email-first sign-in, a search or an alert box.
+    if (!formPage && nonFile === 1) {
+      const one = fields.find(x => x.f.kind !== 'file')!.f
+      if (one.required && one.kind !== 'text' && one.kind !== 'textarea') for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: NEXT_TEXT }).count().catch(() => 0)) > 0) formPage = true
+    }
     if (!formPage) {
       // Email-first sign-in (Amazon and others): one box for the email and Continue; the password comes on the next page.
       const one = fields.find(x => x.f.kind === 'text')
@@ -594,6 +682,17 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
           await btn.click({ timeout: 5000 }).catch(() => {})
           await p.waitForTimeout(3500); continue
         }
+      }
+      // Oracle's "You don't need to have an account" page drawn without its email box: a slow or broken load. Reload once, then flag it (a retry, not a dead end).
+      if (/\.oraclecloud\.com$/i.test(host) && /don.?t need to have an account/i.test(text) && !fields.some(x => x.f.inputType === 'email' || /e-?mail/i.test(`${x.f.label} ${x.f.name}`))) {
+        if (!oracleReloaded) {
+          oracleReloaded = true
+          setPage('Application page (reloading: no email box)')
+          await p.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => {})
+          await p.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
+          await p.waitForTimeout(3000); same = 0; lastSig = ''; continue
+        }
+        if (same >= 2) throw new Flag('stuck: Oracle\'s start page ("You don\'t need to have an account") loaded without its email box, even after a reload: a slow or broken page, worth another try')
       }
       // A review step (Amazon.jobs' "Review & submit"): no boxes left, only the Submit button. A bare "Apply" button does not count.
       // Only with real review wording, after this job already had a page filled, and once the same page was seen twice
@@ -620,7 +719,7 @@ async function drive(start: Page, args: Args, hooks: WorkdayHooks, deadline: num
       // Never on a page that is itself a form (a resume-only form ends with an "Apply" button that sends it): there,
       // only the unmistakable job-page wordings ("Apply now", "I'm interested") count.
       const formHere = fields.some(x => !/search|keyword/i.test(`${x.f.label} ${x.f.question} ${x.f.name}`))
-      if (await pressByText(p, formHere ? APPLY_STRICT : APPLY_TEXT, true).catch(() => false)) { setPage('Job page'); await p.waitForTimeout(3000); continue }
+      if (await pressByText(p, formHere && !alertPage ? APPLY_STRICT : APPLY_TEXT, true).catch(() => false)) { setPage('Job page'); await p.waitForTimeout(3000); continue }
       if (same >= 2) {
         // A sign-in dialog offering only other accounts (Microsoft's careers site): the job is fine, the person must sign in.
         const providers = new Set<string>()

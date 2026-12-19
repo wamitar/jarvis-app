@@ -22,7 +22,10 @@ const tiles = (edit: string): string => `<h1>Apply</h1><ul><li class="apply-flow
   <script>function save() { const t = document.getElementById('bad'); t.className = 'apply-flow-profile-item-tile'; t.removeAttribute('data-profile-item-invalid'); t.textContent = 'Test Major'; document.getElementById('edit').innerHTML = '' }</script>`
 let codeCalls = 0
 mailHooks.connected = () => true
-mailHooks.find = async () => ({ code: String(10000000 + ++codeCalls), from: 'Greenhouse <no-reply@us.greenhouse-mail.io>', subject: 'Security code', at: Date.now() })
+// Greenhouse asks with hint 'greenhouse' (8 digits). Oracle's emailed code is read with no hint, whatever the sender (cloud.oracle.com, the employer's own domain): 6 digits.
+mailHooks.find = async o => String(o.hint || '').split('|').includes('acct') ? { link: 'https://acct.test/verify', from: 'Careers <no-reply@acct.test>', subject: 'Verify your email', at: Date.now() }
+  : o.hint === 'greenhouse' ? { code: String(10000000 + ++codeCalls), from: 'Greenhouse <no-reply@us.greenhouse-mail.io>', subject: 'Security code', at: Date.now() }
+  : { code: '123456', from: 'Recruiting <no.reply.talent@horizon-oracle.example.test>', subject: 'Confirm your identity', at: Date.now() }
 const pages: Record<string, (u: URL) => string> = {
   'good.test': () => form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'"),
   'robot.test': () => form('<p>Confirm you are not a robot</p>', ''),
@@ -89,6 +92,44 @@ pages['already.test'] = () => form('<p class="error">* * * You have already appl
 pages['alreadyp.test'] = () => '<h1>Welcome</h1><p>You have already applied to this job.</p><p>Thank you for your interest.</p>' + form('', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")
 // After Submit the site moves to an e-mail confirmation page: not a confirmation of the application.
 pages['emailconfirm.test'] = u => /email-confirmation/.test(u.pathname) ? '<h1>Almost there</h1>' : form('', "location.href = 'https://emailconfirm.test/email-confirmation'")
+// Oracle's six code boxes (no maxlength) and its Verify button: the code is read from mail of any sender. `after` runs when 123456 is typed.
+const PIN = (intro: string, after: string): string => `<h1>Confirm Your Identity</h1><p>${intro}</p>${Array.from({ length: 6 }, (_, i) => `<input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" id="pin-code-${i + 1}" aria-label="Enter verification code digit ${i + 1} of six.">`).join('')}
+  <button type="button" onclick="if ([...document.querySelectorAll('.pin-code-input__input')].map(x => x.value).join('') === '123456') { ${after} }">Verify</button><button type="button">Send New Code</button>`
+// Oracle (Manitowoc): the code was texted to the phone, which the app cannot read: flagged at once, not after minutes of waiting.
+pages['sms.oraclecloud.com'] = () => PIN("We've sent a verification code as SMS to: +1 000 000 0000. Paste it here to verify your identity.", '')
+// Oracle: the code page comes first, and the emailed code (from any sender) opens the form.
+pages['pinpre.oraclecloud.com'] = () => PIN("We've sent a verification code to your email. Paste it here to verify your identity.", `document.body.innerHTML = ${JSON.stringify(NEXT_FORM).replace(/'/g, '&#39;').replace(/"/g, '&quot;')}`)
+// Oracle (Texas Instruments): Submit answers "You're almost done" with the code boxes; the code is typed and Verify pressed.
+pages['pinpost.oraclecloud.com'] = () => form('', `document.body.innerHTML = ${JSON.stringify(PIN('The verification code was sent to this email address: t@example.com. When you get the code, type the code into the field.', "document.body.innerHTML = '<h1>Thank you for applying!</h1>'")).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}`)
+// Oracle (Red Bull): the "no account needed" page drawn without its email box. A reload brings it (rbull), or never does (rbullfail).
+let rbullHits = 0
+pages['rbull.oraclecloud.com'] = () => ++rbullHits < 2 ? '<h1>Job application form</h1><h2>You don\'t need to have an account</h2><p>Get started right away by simply using your email.</p>'
+  : `<h1>You don't need to have an account</h1><label for="e">Email</label><input id="e" type="email"><button type="button" onclick='document.body.innerHTML = ${JSON.stringify(NEXT_FORM).replace(/'/g, '&#39;')}'>Next</button>`
+pages['rbullfail.oraclecloud.com'] = () => '<h1>Job application form</h1><h2>You don\'t need to have an account</h2><p>Get started right away by simply using your email.</p>'
+// BBA (Cornerstone): the confirmation after Submit.
+pages['bba.test'] = () => form('', "document.body.innerHTML = '<h1>Application</h1><p>Thank you! We appreciate your interest in BBA and the position for which you applied. Due to the high volume of applications, we will only be contacting individuals who are shortlisted.</p>'")
+// ATI (Phenom): a job page whose only box is "Get notified for similar jobs" (email + a button called Submit) plus the footer chat box. Apply Now leads to the form.
+const phenom = (apply: string): string => `<h1>Summer Intern</h1>${apply}<h2>Get notified for similar jobs</h2><p>Sign up to receive job alerts</p><label for="notifiedEmail">Email address</label><input id="notifiedEmail" type="email"><button class="jobAlertBtn" onclick="document.title='alert-submitted'">Submit</button>
+  <p>Sign In</p><input id="PhenomChatbotFooterInput" type="text" placeholder="Ask anything">`
+pages['alertbox.test'] = u => u.searchParams.get('s') === '2' ? NEXT_FORM : phenom('<a href="https://alertbox.test/?s=2" target="_blank">Apply Now</a>')
+pages['alertonly.test'] = () => phenom('')
+// The same page with a plain "Apply" button (not "Apply Now"): it must be pressed too. And a posting-like page with no Apply anywhere is kept, not removed.
+pages['alertapply.test'] = u => u.searchParams.get('s') === '2' ? NEXT_FORM : phenom('<a href="https://alertapply.test/?s=2" role="button">Apply</a>')
+pages['alertjob.test'] = () => phenom('<h2>Responsibilities</h2><p>Qualifications: a degree. Job description follows.</p>')
+// Cleveland-Cliffs (Symphony Talent): "Join the Talent Community" form in front of the job, with a "No thanks, continue to apply" link.
+const talent = (skip: string): string => `<h1>Mechanical Engineering Intern</h1><p>Join the Example Talent Community to learn more about life here.*</p><label for="t1">First name</label><input id="t1"><label for="t2">Last name</label><input id="t2"><label for="t3">Email address</label><input id="t3" type="email"><label for="t4">City</label><input id="t4"><button type="button" onclick="document.title='joined'">Continue</button>${skip}`
+pages['talent.test'] = u => u.searchParams.get('s') === '2' ? NEXT_FORM : talent('<a href="https://talent.test/?s=2" target="_blank">No thanks, continue to apply</a>')
+pages['talentonly.test'] = () => talent('')
+// A CloudFront outage page is not a missing form (GD OTS): flagged for a retry, not removed.
+pages['gateway.test'] = () => '<h1>ERROR: The request could not be satisfied</h1><p>504 Gateway Timeout ERROR</p><p>We can\'t connect to the server for this app or website at this time.</p>'
+// Amazon A to Z: one required question drawn as a Yes/No radio plus Continue is a form page, not "no application form found".
+pages['choice.test'] = u => u.searchParams.get('s') === '2' ? NEXT_FORM : `<h1>Job-specific questions</h1><fieldset aria-required="true"><legend><label for="q1">Are you legally authorized to work in the United States? *</label></legend><label for="q1">Yes<input type="radio" name="q" id="q1" value="1" style="position:absolute;opacity:0"></label><label for="q2">No<input type="radio" name="q" id="q2" value="2" style="position:absolute;opacity:0"></label></fieldset><button type="button" onclick="location.href='https://choice.test/?s=2'">Continue</button>`
+// Any site: the app creates the account (saved login), the site says it sent a verification email, the emailed link is read from the mail hook and opened, and the application form follows.
+let acctVerified = false
+pages['acct.test'] = u => u.pathname === '/verify' ? (acctVerified = true, '<h1>Email verified</h1>')
+  : u.pathname === '/sent' ? (acctVerified ? NEXT_FORM : '<h1>Almost there</h1><p>We sent a verification email to your address. Check your inbox and click the link.</p>')
+  : `<h1>Create your account</h1><form onsubmit="event.preventDefault(); location.href='https://acct.test/sent'"><label for="e">Email</label><input id="e" type="email"><label for="p1">Password</label><input id="p1" type="password"><label for="p2">Confirm password</label><input id="p2" type="password">
+  <label><input type="checkbox" required> I agree to the terms and conditions *</label><button type="submit">Create account</button></form>`
 const startUrls: Record<string, string> = {
   'ttmtech.wd5.myworkdayjobs.com': 'https://ttmtech.wd5.myworkdayjobs.com/jobs/job/Stafford-Springs-CT/Engineering-Co-op--Advanced-Manufacturing-Group_R18243/apply',
   'stryker.wd1.myworkdayjobs.com': 'https://stryker.wd1.myworkdayjobs.com/StrykerCareers/job/Tempe-Arizona/R-D-Engineering-Intern_R572842',
@@ -103,7 +144,7 @@ const results: AutoApplyResult[] = []
 const deps = {
   profileDir, shotDir: join(profileDir, 'shots'),
   prepare: async (id: string) => [job(id), id.includes('oraclecloud') ? { ...emptyProfile(), email: 'test.user@example.com' } : emptyProfile(), emptyResume(), null, 'haiku'] as never,
-  hooks: () => ({ getLogin: async () => null, isKnown: () => false, markKnown: () => {}, autoCreate: false, autoContinue: true, onUpdate: () => {} }),
+  hooks: (id: string) => ({ getLogin: async () => id === 'acct.test' ? { email: 'test.user@example.com', password: 'Test-Pass-123!' } : null, isKnown: () => false, markKnown: () => {}, autoCreate: id === 'acct.test', autoContinue: true, onUpdate: () => {} }),
   onResult: (r: AutoApplyResult) => { results.push(r) }, onProgress: () => {}
 }
 // Last night's evidence for a job must not survive tonight's failure.
@@ -114,7 +155,9 @@ const sum = await runAutoApply(Object.keys(pages).filter(k => !only || new RegEx
 const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test': /robot/, 'required.test': /required field left empty/, 'error.test': /did not accept|no confirmation/, 'noform.test': /no application form/, 'sso.test': /^flagged: account step needs you \(.*sign-in through another account/,'exists.test': /^flagged: account step needs you \(an account with this email already exists/, 'code.test': /^applied:/, 'badcode.test': /did not accept the emailed security code: "The security code is invalid/, 'oracle.test': /^applied:/, 'oracleother.test': /no confirmation/, 'ghretry.test': /^applied:/, 'gherror.test': /the site said: "There was an error processing your application\. Please try again\."/, 'cta.test': /^applied:/, 'tiles.oraclecloud.com': /^applied:/, 'badtiles.oraclecloud.com': /required field left empty: Unnamed Major/, 'endless.test': /longer than/,
   // Real captured pages: each used to end in "stuck", "no Submit button found" or a time-out before reaching sign-in / the next page.
   'ttmtech.wd5.myworkdayjobs.com': /no saved login/, 'stryker.wd1.myworkdayjobs.com': /no saved login/, 'iamgold-iacezv.fa.ocs.oraclecloud.com': /^applied:/, 'iconback.test': /no Submit button found/, 'splide.test': /^applied:/, 'datepick.test': /^applied:/,
-  'closedjob.test': /posting has closed/, 'denied.test': /^flagged: the site refused or could not serve the page: "Access Denied/, 'unread.test': /^flagged: the application form on this page was not recognised/, 'preconfirm.test': /no confirmation after pressing Submit/, 'successfactors-fake.test': /^flagged: (no confirmation|site did not accept)/, 'urlconfirm.test': /^applied:/, 'faq.test': /^applied:/, 'already.test': /already applied/, 'alreadyp.test': /already applied/, 'emailconfirm.test': /no confirmation/ }
+  'closedjob.test': /posting has closed/, 'denied.test': /^flagged: the site refused or could not serve the page: "Access Denied/, 'unread.test': /^flagged: the application form on this page was not recognised/, 'preconfirm.test': /no confirmation after pressing Submit/, 'successfactors-fake.test': /^flagged: (no confirmation|site did not accept)/, 'urlconfirm.test': /^applied:/, 'faq.test': /^applied:/, 'already.test': /already applied/, 'alreadyp.test': /already applied/, 'emailconfirm.test': /no confirmation/,
+  'sms.oraclecloud.com': /^flagged: email verification needed: the site sent its code by text message/, 'pinpre.oraclecloud.com': /^applied:/, 'pinpost.oraclecloud.com': /^applied:/, 'rbull.oraclecloud.com': /^applied:/, 'rbullfail.oraclecloud.com': /^flagged: stuck: Oracle's start page/,
+  'acct.test': /^applied:/, 'bba.test': /^applied:/, 'alertbox.test': /^applied:/, 'alertonly.test': /only a job-alert sign-up/, 'alertapply.test': /^applied:/, 'alertjob.test': /^flagged: the page shows a job-alert box and no Apply button/, 'talent.test': /^applied:/, 'talentonly.test': /only a talent-community sign-up/, 'gateway.test': /^flagged: the site refused or could not serve the page/, 'choice.test': /^(applied:|flagged: required field left empty)/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 // Every failed job keeps its page HTML next to the screenshot (<same name>.html), whatever the debug setting.
