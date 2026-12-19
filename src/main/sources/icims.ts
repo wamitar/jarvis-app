@@ -91,6 +91,7 @@ export async function fetchIcims(b: Board): Promise<RawJob[]> {
   const host = b.id.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
   const cards = new Map<string, IcimsCard>()
   let failed = 0
+  let lastStatus = 0
   const queries = b.queries ?? ['intern', 'co-op']
   for (const q of queries) {
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -100,7 +101,7 @@ export async function fetchIcims(b: Board): Promise<RawJob[]> {
       const p = await getPage(url.toString())
       const gone = goneReason(p, host)
       if (gone) throw new Error(`gone: ${host} (${gone})`)
-      if (p.status < 200 || p.status >= 300) { if (!page) failed++; break }
+      if (p.status < 200 || p.status >= 300) { if (!page) { failed++; lastStatus = p.status } break }
       const fresh = parseIcimsList(p.text).filter(c => !cards.has(c.jobId))
       for (const c of fresh) cards.set(c.jobId, c)
       if (!fresh.length) break
@@ -108,7 +109,7 @@ export async function fetchIcims(b: Board): Promise<RawJob[]> {
     }
     await new Promise(r => setTimeout(r, 400))
   }
-  if (failed === queries.length) throw new Error(`could not read the iCIMS search at ${host}`)
+  if (failed === queries.length) throw new Error(`could not read the iCIMS search at ${host} (HTTP ${lastStatus})`)
   const list = [...cards.values()]
   const detail = new Map<string, NonNullable<ReturnType<typeof parseIcimsDetail>>>()
   await pool(list.slice(0, MAX_DETAILS), 3, async c => {

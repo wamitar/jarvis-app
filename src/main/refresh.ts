@@ -108,7 +108,7 @@ export async function refreshJobs(settings: Settings, progress: (p: RefreshProgr
   setDiscoveredBoards(db.kvGet<Board[]>('discoveredBoards', []).map(b => ({ ...b, big: b.big || isBigEmployer(b.company) })))
   const startedAt = Date.now()
   const workdayReadAt = db.kvGet<Record<string, number>>('workdayReadAt', {})
-  const { jobs, errors } = await fetchAll(settings, (done, total, label) => progress({ stage: 'Fetching', detail: label, done, total }), workdayReadAt)
+  const { jobs, errors, skipped } = await fetchAll(settings, (done, total, label) => progress({ stage: 'Fetching', detail: label, done, total }), workdayReadAt)
   db.kvSet('workdayReadAt', workdayReadAt)
   try { discoverAndPrune(jobs, errors, allBoards(settings), settings, startedAt, workdayReadAt) } catch (e) { console.error('board discovery failed', e) }
   let commitLinkedIn: (() => void) | null = null
@@ -262,6 +262,7 @@ export async function refreshJobs(settings: Settings, progress: (p: RefreshProgr
   const cov = new Map<string, Coverage>(allBoards(settings).map(b => [b.company, { company: b.company, read: 0, interns: 0, matched: stored[b.company] || 0 }]))
   for (const j of jobs) { const c = cov.get(j.company); if (c) { c.read++; if (isInternTitle(j.title)) c.interns++ } }
   for (const e of errors) { const c = cov.get(e.split(': ')[0]); if (c) c.error = e.slice(e.indexOf(': ') + 2) }
+  for (const s of skipped) { const c = cov.get(s.company); if (c && !c.read) { c.skipped = s.note; c.lastRead = (c.lastRead || 0) + s.lastRead } }
   db.kvSet('coverage', [...cov.values()])
   db.kvSet('lastRefresh', new Date().toISOString())
   return result

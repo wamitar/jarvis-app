@@ -127,6 +127,8 @@ for (const [n, f] of [['recruitee', () => fetchRecruitee(bd('recruitee', 'zz'))]
   const m = await outcome(f)
   check(`fetch not gone: ${n} 503`, m !== 'ok' && !goneMsg(m), true)
 }
+reply = () => ({ status: 504, body: '<H1>504 Gateway Timeout ERROR</H1>' })
+check('fetch not gone: icims 504 names the status', await outcome(() => fetchIcims(bd('icims', 'careers-zz.icims.com'))), 'could not read the iCIMS search at careers-zz.icims.com (HTTP 504)')
 reply = () => ({ status: 403 })
 check('fetch not gone: recruitee 403', goneMsg(await outcome(() => fetchRecruitee(bd('recruitee', 'zz')))), false)
 reply = u => u.endsWith('.de/xml') ? { status: 503 } : { status: 404 }
@@ -160,6 +162,17 @@ const ibm = parseIbm({ hits: { hits: [
 check('ibm: ids (non-student and id-less rows dropped)', ibm.map(j => j.id), ['ibm:ibm:129790', 'ibm:ibm:6'])
 check('ibm: location', ibm[0].location, 'Research Triangle Park, US')
 check('ibm: description holds the category', /Category: Enterprise Operations/.test(ibm[0].description), true)
+
+// Workday boards skipped by the 12-hour rule are reported as skipped, with the count of their last real read
+{
+  const { fetchAll, workdayCountKey } = await import('../src/main/sources/index.ts')
+  const key = 'workday:globalhr|wd5|REC_RTX_Ext_Gateway'
+  process.env.IH_ONLY_BOARDS = 'globalhr'
+  const r = await fetchAll({ customBoards: [], useSimplify: false } as never, () => {}, { [key]: Date.now(), [workdayCountKey(key)]: 176 })
+  check('fetchAll: recent Workday board is skipped, not an error', r.errors, [])
+  check('fetchAll: skipped note and last count', r.skipped.map(s => [s.note, s.lastRead]), [['read recently', 176]])
+  delete process.env.IH_ONLY_BOARDS
+}
 
 console.log(bad ? `\n${bad} FAILED` : '\nall ok')
 process.exit(bad ? 1 : 0)

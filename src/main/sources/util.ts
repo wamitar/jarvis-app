@@ -62,6 +62,8 @@ export async function getJson<T>(url: string, init: RequestInit = {}): Promise<T
     const wait = Number(r.headers.get('retry-after')) * 1000 || [3000, 8000, 20000][attempt]
     await new Promise(res => setTimeout(res, Math.min(wait, 30_000)))
   }
+  // Workday answers 403 (not only 429) when it is limiting this computer, so that too is "try again on a later refresh".
+  if (r.status === 403 && /\.myworkday(jobs|site)\.com$/i.test(new URL(url).hostname)) throw new RateLimited(`403 from ${new URL(url).host} (the site is refusing requests right now; tried again on a later refresh)`)
   if (!r.ok) throw new Error(`${r.status} from ${new URL(url).host}`)
   return (await r.json()) as T
 }

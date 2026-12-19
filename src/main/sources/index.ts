@@ -25,7 +25,12 @@ import { pool, RateLimited, withTimeout } from './util'
 const BOARD_LIMIT_MS = 60_000
 import { fetchSimplify, postingText, resetSimplifyCaches } from './simplify'
 
-export interface FetchOutcome { jobs: RawJob[]; errors: string[] }
+/** A board not read this refresh on purpose; lastRead = postings its last real read found (0 if unknown). */
+export interface SkippedBoard { company: string; note: string; lastRead: number }
+export interface FetchOutcome { jobs: RawJob[]; errors: string[]; skipped: SkippedBoard[] }
+
+/** Key under which a Workday board's last read count is kept inside the workdayReadAt record the caller stores. */
+export const workdayCountKey = (key: string): string => `count:${key}`
 
 const FETCHERS: Record<Board['ats'], (b: Board) => Promise<RawJob[]>> = {
   greenhouse: fetchGreenhouse, lever: fetchLever, ashby: fetchAshby, workday: fetchWorkday,
@@ -62,6 +67,7 @@ export async function fetchAll(settings: Settings, onProgress: (done: number, to
   const boards = allBoards(settings).filter(b => !only.length || only.some(o => b.id.startsWith(o)))
   const jobs: RawJob[] = []
   const errors: string[] = []
+  const skipped: SkippedBoard[] = []
   const useAdzuna = !!(settings.adzunaAppId && settings.adzunaAppKey)
   const useSimplify = settings.useSimplify !== false && !only.length
   const total = boards.length + 1 + (useAdzuna ? 1 : 0) + (useSimplify ? 1 : 0)
@@ -78,17 +84,18 @@ export async function fetchAll(settings: Settings, onProgress: (done: number, to
   const readBoard = async (b: Board): Promise<void> => {
     if (isStopping()) return
     const key = `${b.ats}:${b.id}`
-    if (b.ats === 'workday' && now - (workdayReadAt[key] || 0) < WORKDAY_REREAD_MS) { tick(`${b.company} (read recently)`); return }
-    if (b.ats === 'workday' && workdayRefusals >= WORKDAY_BACK_OFF) { tick(`${b.company} (Workday busy, next time)`); return }
+    if (b.ats === 'workday' && now - (workdayReadAt[key] || 0) < WORKDAY_REREAD_MS) { skipped.push({ company: b.company, note: 'read recently', lastRead: workdayReadAt[workdayCountKey(key)] || 0 }); tick(`${b.company} (read recently)`); return }
+    if (b.ats === 'workday' && workdayRefusals >= WORKDAY_BACK_OFF) { skipped.push({ company: b.company, note: 'Workday busy, next refresh', lastRead: workdayReadAt[workdayCountKey(key)] || 0 }); tick(`${b.company} (Workday busy, next time)`); return }
     try {
       const got = await withTimeout(FETCHERS[b.ats](b), BOARD_LIMIT_MS, b.company)
       const keep = b.titleFilter ? new RegExp(b.titleFilter, 'i') : null
       jobs.push(...(keep ? got.filter(j => keep.test(j.title)) : got))
-      if (b.ats === 'workday') { workdayReadAt[key] = Date.now(); workdayRefusals = 0 }
+      if (b.ats === 'workday') { workdayReadAt[key] = Date.now(); workdayReadAt[workdayCountKey(key)] = got.length; workdayRefusals = 0 }
     } catch (e) {
       if (b.ats === 'workday' && e instanceof RateLimited && ++workdayRefusals === WORKDAY_BACK_OFF)
         errors.push('Workday: limiting requests from this computer right now; the remaining Workday companies are read on a later refresh')
-      if (!(e instanceof RateLimited && workdayRefusals > WORKDAY_BACK_OFF)) errors.push(`${b.company}: ${(e as Error).message}`)
+      // A board that itself got a 403 is always reported, so a permanent 403 shows as its error once the back-off gives up.
+      if (!(e instanceof RateLimited && workdayRefusals > WORKDAY_BACK_OFF) || /^403 /.test((e as Error).message)) errors.push(`${b.company}: ${(e as Error).message}`)
     }
     tick(b.company)
   }
@@ -108,7 +115,7 @@ export async function fetchAll(settings: Settings, onProgress: (done: number, to
     try { jobs.push(...await fetchAdzuna(settings.adzunaAppId, settings.adzunaAppKey, bigNames)) } catch (e) { errors.push(`Adzuna: ${(e as Error).message}`) }
     tick('Adzuna')
   }
-  return { jobs, errors }
+  return { jobs, errors, skipped }
 }
 
 /** Fills in the description (and a precise location) for sources whose list results lack them. */
