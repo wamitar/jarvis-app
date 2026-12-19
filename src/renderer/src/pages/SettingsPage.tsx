@@ -23,8 +23,8 @@ function Coverage({ state }: { state: AppState }) {
   const cov = state.coverage
   if (!cov.length) return <p className="muted small" style={{ marginTop: 10 }}>Press Get jobs once to see what each company returned.</p>
   const row = (c: (typeof cov)[number]) => (
-    <tr key={c.company}><td>{c.company}</td><td className="num">{c.error ? '–' : c.read.toLocaleString()}</td><td className="num">{c.error ? '–' : c.interns}</td><td className="num"><b>{c.matched}</b></td>
-      <td className="muted small">{c.error ? `Could not be read: ${c.error}` : c.matched ? '' : c.interns ? `Internships posted, but none are ${field === 'mechanical' ? 'mechanical-related' : 'in your field'} undergrad roles in the USA or Canada` : 'No internships posted for these searches right now'}</td></tr>
+    <tr key={c.company}><td>{c.company}</td><td className="num">{c.error ? '–' : c.skipped ? `${(c.lastRead || 0).toLocaleString()}*` : c.read.toLocaleString()}</td><td className="num">{c.error ? '–' : c.interns}</td><td className="num"><b>{c.matched}</b></td>
+      <td className="muted small">{c.error ? `Could not be read: ${c.error}` : c.skipped ? `* Not re-read this time (${c.skipped}); the count and postings are from its last read` : c.matched ? '' : c.interns ? `Internships posted, but none are ${field === 'mechanical' ? 'mechanical-related' : 'in your field'} undergrad roles in the USA or Canada` : 'No internships posted for these searches right now'}</td></tr>
   )
   const head = <thead><tr><th>Company</th><th>Postings read</th><th>Internships</th><th>In your list</th><th /></tr></thead>
   const big = BIG_TECH.map(n => cov.find(c => c.company === n)).filter((c): c is (typeof cov)[number] => !!c)
@@ -154,7 +154,7 @@ export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStat
           <ul className="plain small muted">
             <li><b>Stored once.</b> The password is kept in your Mac Keychain, not in the app's database, and is never shown again or sent to the AI.</li>
             <li><b>Sign-in pages.</b> On any job site's sign-in form the app types the email and password and presses Sign In, once. If the site rejects it, the app stops trying there so the account cannot get locked.</li>
-            <li><b>New accounts.</b> On a create-account form it fills the email, password and confirm-password. On Workday it can also press Create Account (see Auto-apply); on other sites you press the button.</li>
+            <li><b>New accounts.</b> On a create-account form it fills the email, password, confirm-password and your name. With "Create job-site accounts for me" on (see Auto-apply) it also ticks the required agreements and presses Create on any site; otherwise you press the button.</li>
             <li><b>Where it is typed.</b> Only on a secure (https) page reached from a job you chose to pre-fill.</li>
             <li><b>Then the form.</b> Once you are in, it fills each application page as it appears. Pre-fill never submits: Submit is yours. Auto-apply does press Submit, but only after you confirm it on the Jobs page.</li>
           </ul>
@@ -164,7 +164,11 @@ export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStat
       <Section title="Auto-apply" hint="What the app may do for you while filling an application. Pre-fill never presses Submit; Auto-apply does, after you confirm it.">
         <label className="check small" style={{ alignItems: 'flex-start' }}>
           <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoCreate} onChange={e => save({ ...s, workdayAutoCreate: e.target.checked }, e.target.checked ? 'The app will press Create Account for you.' : 'You press Create Account yourself.')} />
-          <span>Create accounts for me: accept the site's agreement or privacy statement and press <b>Create Account</b> (Workday and SuccessFactors). This accepts that employer's terms on your behalf each time. Left off, the app fills the form and you accept and press the button. Email verification links and robot checks are always yours.</span>
+          <span><b>Create job-site accounts for me (all sites).</b> On a create-account form (Workday, Taleo, Oracle, SuccessFactors, iCIMS, Phenom, Avature and others) the app fills your saved email and password and your name, ticks only the agreements the site requires (never newsletters, job alerts or marketing), and presses Create. This accepts that employer's terms on your behalf. Robot checks and unsecure pages are always left to you.</span>
+        </label>
+        <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.resetToSavedPassword === true} onChange={e => save({ ...s, resetToSavedPassword: e.target.checked }, e.target.checked ? 'If a site refuses the saved password, the app may reset it (once per site per day).' : 'The app never resets a site\'s password.')} />
+          <span>If an account already exists and the saved password is refused, reset that site's password to my saved one using the reset email in Gmail. Needs Gmail connected. At most one reset per site per day; never on a robot check.</span>
         </label>
         <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           <input type="checkbox" style={{ marginTop: 3 }} checked={s.workdayAutoContinue !== false} onChange={e => save({ ...s, workdayAutoContinue: e.target.checked }, e.target.checked ? 'The app will press Save and Continue between pages.' : 'You press Save and Continue yourself.')} />

@@ -1914,7 +1914,7 @@ const isOracleUrl = (u: string): boolean => /\.oraclecloud\.com$/i.test(hostOf(u
 // Oracle draws imported entries two ways: tiles (Cummins: "Unnamed Major, Fields to fix: 1") and a timeline (CNRL),
 // each with its own edit form and Save button.
 const ORACLE_FORM_SAVE = '.profile-item-footer button, .timeline-form-footer button'
-const ORACLE_BAD_ENTRY = 'li.apply-flow-profile-item-tile--invalid, .beautiful-timeline-item[data-profile-item-invalid="true"]'
+const ORACLE_BAD_ENTRY = '.apply-flow-profile-item-tile--invalid, .beautiful-timeline-item[data-profile-item-invalid="true"]'
 const oracleTileOpen = async (p: Page): Promise<boolean> => (await p.locator(ORACLE_FORM_SAVE).locator('visible=true').count().catch(() => 0)) > 0
 async function openOracleTile(p: Page): Promise<boolean> {
   if (await oracleTileOpen(p)) return true
@@ -2192,7 +2192,11 @@ export interface WorkdayHooks {
   getLogin(): Promise<{ email: string; password: string } | null>
   isKnown(tenant: string): boolean          // an account already exists at this employer's Workday
   markKnown(tenant: string): void
-  autoCreate: boolean                        // user opted in: tick the agreement box and press Create Account
+  autoCreate: boolean                        // user opted in ("create job-site accounts for me"): tick the required agreements and press Create on any site
+  resetToSavedPassword?: boolean             // user opted in: when the saved password is refused on an existing account, reset it to the saved one through the reset email in Gmail
+  mail?: { connected(): boolean; findReset(o: { since: number; hints?: string[]; domains?: string[]; waitMs?: number }): Promise<{ link: string } | null> }
+  lastReset?(host: string): number           // when the app last reset that site's password (ms), 0 if never; kept across runs
+  markReset?(host: string): void
   autoContinue?: boolean                     // press Save and Continue between pages; never Submit
   onUpdate(r: PrefillResult): void           // a later page was filled
 }
@@ -2223,6 +2227,8 @@ const createAfterRefusal = new Set<string>()
 const loginRejected = new Set<string>()
 /** Password submissions per employer in this run (at most two, so a wrong login cannot lock the account). */
 const pwSubmits = new Map<string, number>()
+/** Workday's wording for a refused login (wrong or locked), as opposed to a service error. */
+const WD_REFUSAL = /(user ?name|e-?mail|password|login|credentials?)[^.]{0,50}(incorrect|invalid|wrong|not (correct|recognized|valid)|do(es)? not match)|(incorrect|invalid|wrong) (user ?name|e-?mail|password|login|credentials?)|locked/i
 const REFUSED_AGAIN = 'Workday refused the saved login here earlier in this run, so the app will not try again (repeated tries can lock the account). Sign in yourself in the browser; the app carries on once you are in.'
 /** After the account is verified from email, the saved login may be tried again on that employer's Workday. */
 const forgetRejected = (tenant: string): void => { loginRejected.delete(tenant); pwSubmits.delete(tenant) }
@@ -2359,6 +2365,16 @@ async function authStep(p: Page, tenant: string, hooks: WorkdayHooks): Promise<P
     res.note = 'This employer uses Workday, which needs an account. Save your email and password in Settings › Job site login and press "Fill this page again", or sign in yourself in the browser.'
     return res
   }
+  // The saved password was refused: with the reset option on, the app resets it to the saved one (through the reset email
+  // in Gmail) and signs in once. That replaces another try; it adds no password attempts to the refused-login guard.
+  const wdReset = async (): Promise<void> => {
+    // Only a real credential refusal (wrong or locked login), never a service error ("something went wrong") or a verification step.
+    if (!/^Workday says/.test(res.note) || /confirm|verif/i.test(res.note) || !WD_REFUSAL.test(res.note.replace(/^Workday says:\s*"/, '').split('"')[0])) return
+    const was = res.note
+    const r = await existingAccount(p, login, hooks, res, tenant, [hostOf(p.url()), tenant], p.url(), false, () => toSignIn(p))
+    if (r === 'done') { hooks.markKnown(tenant); forgetRejected(tenant) }
+    else if (r === 'skipped') res.note = was
+  }
   let creating = await seen(p, wd('verifyPassword'))
   // Workday often opens on "Create Account" even when the account exists: sign in for employers seen before.
   if (creating && (hooks.isKnown(tenant) || triedCreate.has(tenant))) { await toSignIn(p); creating = await seen(p, wd('verifyPassword')) }
@@ -2393,6 +2409,7 @@ async function authStep(p: Page, tenant: string, hooks: WorkdayHooks): Promise<P
         }
       }
     }
+    await wdReset()
     return res
   }
   triedCreate.add(tenant)
@@ -2402,7 +2419,7 @@ async function authStep(p: Page, tenant: string, hooks: WorkdayHooks): Promise<P
   await typeInto(p.locator(wd('verifyPassword')).first(), login.password, true)
   res.filled.push('Email', 'Password', 'Confirm password')
   if (!hooks.autoCreate) {
-    res.note = 'Tick the agreement box if there is one, then press Create Account. The app carries on once you are in. To have it press Create Account too, turn that on in Settings › Job site login.'
+    res.note = 'Tick the agreement box if there is one, then press Create Account. The app carries on once you are in. To have it press Create Account too, turn on "Create job-site accounts for me" in Settings.'
     return res
   }
   const box = p.locator(wd('createAccountCheckbox')).first()
@@ -2423,6 +2440,7 @@ async function authStep(p: Page, tenant: string, hooks: WorkdayHooks): Promise<P
   hooks.markKnown(tenant)
   await toSignIn(p)
   if (await signIn(p, login, res, tenant)) res.note = `${err ? `Workday said "${err}", so the app signed in instead. ` : 'An account already existed, so the app signed in. '}The next pages are filled as they appear.`
+  else await wdReset()
   return res
 }
 
@@ -2619,7 +2637,7 @@ const CREATE_LINK = /create an account|create account|register|sign up|new user/
  * and the Create Account button. Accepting the statement and pressing the button happen only when the user has
  * switched on "create accounts for me" in Settings, since that accepts the employer's terms on their behalf.
  */
-async function successFactorsCreate(p: Page, login: { email: string; password: string }, profile: Profile | undefined, hooks: WorkdayHooks, res: PrefillResult): Promise<void> {
+async function successFactorsCreate(p: Page, login: { email: string; password: string }, profile: Profile | undefined, hooks: WorkdayHooks, res: PrefillResult): Promise<'exists' | void> {
   res.page = 'Create account'
   const pw = login.password
   const fill = async (id: string, v: string): Promise<void> => { const l = p.locator(`#${id}`).first(); if (v && (await l.isVisible().catch(() => false))) await typeInto(l, v, true) }
@@ -2648,7 +2666,7 @@ async function successFactorsCreate(p: Page, login: { email: string; password: s
     res.note = 'This site needs a password of 8 to 18 characters with upper and lower case letters and a number or symbol, and your saved one does not fit. Type a password here yourself, accept the privacy statement and press Create Account. The app carries on once you are in.'
     return
   }
-  if (!hooks.autoCreate) { res.note = 'Filled the account form. Open and accept the data privacy statement, then press Create Account. To have the app do that too, turn on "create accounts for me" in Settings › Job site login.'; return }
+  if (!hooks.autoCreate) { res.note = 'Filled the account form. Open and accept the data privacy statement, then press Create Account. To have the app do that too, turn on "Create job-site accounts for me" in Settings.'; return }
   if (await p.locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .g-recaptcha, .h-captcha').first().count().catch(() => 0)) { res.note = 'Filled the account form. This site asks you to confirm you are not a robot: do that, accept the privacy statement and press Create Account yourself.'; return }
   const privacy = p.locator('#dataPrivacyId').first()
   if (await privacy.isVisible().catch(() => false)) {
@@ -2668,17 +2686,338 @@ async function successFactorsCreate(p: Page, login: { email: string; password: s
   res.filled.push('Pressed Create Account')
   let moved = false
   for (let i = 0; i < 30 && !moved; i++) { await p.waitForTimeout(500); moved = p.url() !== before || !(await p.locator('#fbclc_pwdConf').first().isVisible().catch(() => false)) }
-  if (moved) { res.note = 'Created your account with the saved email and password. The application is filled as it appears. If the site emails a verification link, open it and come back.'; return }
+  if (moved) { res.note = 'Created your account with your saved email and password. The application is filled as it appears.'; return }
   const err = (await p.locator('[role="alert"], .rcmValidationMsgArea, .error, [class*="error" i]').locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 200)
+  if (saysAccountExists(err)) return 'exists'
   res.note = `${err ? `The site says: "${err}". ` : 'The account page did not move on. '}Finish creating the account in the browser; the app carries on once you are in.`
 }
 
-async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site = ''): Promise<PrefillResult> {
+// ---------------------------------------------------------------------------------------------
+// Accounts on any site. With "Create job-site accounts for me" on, a create-account form is filled (email, password,
+// confirm password, name), only the agreements the site REQUIRES are ticked (never newsletters, job alerts, marketing,
+// talent community or text messages), and the create button is pressed, once per site per run. A robot check, a page
+// that is not https, or a password the site's rules refuse always stops the app and leaves the rest to the person.
+// With "reset to my saved password" also on, an account that already exists with another password is taken over by
+// the site's own "Forgot password" email, read from Gmail (read-only): at most one reset per site per 24 hours.
+
+const CAPTCHA_SEL = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile'
+const hasCaptcha = async (p: Page): Promise<boolean> => (await p.locator(CAPTCHA_SEL).first().count().catch(() => 0)) > 0
+const ROBOT_NOTE = 'This site asks you to confirm you are not a robot: do that yourself in the browser (the app never solves those). The app carries on once you are in.'
+
+const AGREE_WORDS = /\b(agree|accept|consent|acknowledge|terms|privacy|conditions|policy|statement|notice|read)\b/i
+const ACCOUNT_FACT = /sponsor|\bvisa\b|authori[sz]|citizen|clearance|criminal|convict|relocat|age of|years? old|disab|veteran/i
+/**
+ * Whether the app may tick a checkbox on a create-account form: only an agreement/terms/privacy box that the site
+ * requires (required attribute, aria-required, an asterisk, or the create button stays disabled until it is ticked).
+ * Newsletters, job alerts, marketing, talent community and text-message boxes are never ticked, required or not.
+ */
+export function mayTickAgreement(b: { text: string; required: boolean; gatesButton?: boolean }): boolean {
+  const t = b.text.replace(/\s+/g, ' ').trim()
+  if (!t || OPT_IN.test(t) || ACCOUNT_FACT.test(t)) return false
+  if (!b.required && !b.gatesButton) return false
+  return AGREE_WORDS.test(t)
+}
+
+export type AccountFieldKind = 'email' | 'emailConfirm' | 'first' | 'last' | 'full' | 'phone' | 'other'
+/** What a text box on a create-account form is for, from its name, id, placeholder, label and input type. */
+export function classifyAccountField(attrs: string, type = ''): AccountFieldKind {
+  const a = attrs.toLowerCase()
+  if (/first[ _-]?name|given[ _-]?name|\bfname\b|forename/.test(a)) return 'first'
+  if (/last[ _-]?name|family[ _-]?name|surname|\blname\b/.test(a)) return 'last'
+  if (type === 'tel' || /phone|mobile|\btel\b/.test(a)) return 'phone'
+  if (type === 'email' || /e-?mail|user ?name|user ?id|login/.test(a)) return /confirm|verify|retype|re-?enter|again|repeat/.test(a) ? 'emailConfirm' : 'email'
+  if (/\bfull[ _-]?name\b|^\s*(your )?name\b/.test(a)) return 'full'
+  return 'other'
+}
+
+/** What a site's own password rules (as printed on the page) say the saved password lacks; '' when it fits or no rules are shown. */
+export function passwordGap(pw: string, hint: string): string {
+  const t = hint.replace(/\s+/g, ' ')
+  const min = t.match(/(?:at least|minimum(?: of)?|min\.?|no (?:fewer|less) than)\s*(\d{1,2})\s*(?:or more\s*)?(?:char|letter|digit|symbol|position)/i)?.[1]
+  const max = t.match(/(?:no more than|maximum(?: of)?|at most|up to|max\.?|not exceed)\s*(\d{1,3})\s*char/i)?.[1]
+  const gaps: string[] = []
+  if (min && pw.length < Number(min)) gaps.push(`at least ${min} characters`)
+  if (max && pw.length > Number(max)) gaps.push(`at most ${max} characters`)
+  if (/(upper ?case|capital letter)/i.test(t) && !/[A-Z]/.test(pw)) gaps.push('an uppercase letter')
+  if (/lower ?case/i.test(t) && !/[a-z]/.test(pw)) gaps.push('a lowercase letter')
+  if (/\b(number|digit|numeric)/i.test(t) && !/\d/.test(pw)) gaps.push('a number')
+  if (/(special|symbol|punctuation)/i.test(t) && !/[^A-Za-z0-9]/.test(pw)) gaps.push('a symbol')
+  return gaps.join(', ')
+}
+
+/** Index of the create-account button among visible button texts, or -1. "Create/Register/Sign up" beat "Join/Continue/Submit"; sign-in and social buttons never count. */
+export function pickCreateButton(texts: string[]): number {
+  const no = /sign in|log ?in|cancel|back|google|linkedin|facebook|apple|microsoft|forgot|already/i
+  const tiers = [/create (an |your |my )?(account|profile)|register|sign ?up/i, /join|get started/i, /^\s*(continue|submit|next)\s*$/i]
+  for (const re of tiers) { const i = texts.findIndex(t => re.test(t) && !no.test(t)); if (i >= 0) return i }
+  return -1
+}
+
+/** Names that could appear in a site's reset email, from the hosts involved ("careers.dynonobel.com" gives "dynonobel"). */
+export function siteHints(hosts: string[]): string[] {
+  const skip = new Set(['www', 'careers', 'career', 'jobs', 'job', 'apply', 'talent', 'recruiting', 'recruit', 'hire', 'hr', 'com', 'net', 'org', 'ca', 'co', 'uk', 'io', 'ai', 'tbe', 'taleo', 'myworkdayjobs', 'myworkdaysite', 'myworkday', 'workday', 'oraclecloud', 'successfactors', 'sapsf', 'icims', 'phenompeople', 'avature', 'wd1', 'wd3', 'wd5', 'wd12', 'ats', 'external', 'candidate', 'hcmui', 'fa', 'eu', 'us'])
+  const out: string[] = []
+  for (const h of hosts) for (const l of h.toLowerCase().split('.')) if (l && !skip.has(l) && !/^(wd|hcm|ejx|fa-)\w*\d/.test(l) && l.length > 2 && !out.includes(l)) out.push(l)
+  return out
+}
+
+const RESET_EVERY_MS = 24 * 3600_000
+/** Why a password reset must not be started now ('' when it may). The notes are what the person is shown. */
+export function resetBlock(o: { url: string; captcha: boolean; mailConnected: boolean; lastResetAt: number; now: number }): string {
+  if (!o.url.startsWith('https://')) return 'This page is not on a secure (https) address, so the app did not reset the password here. Sign in or reset it yourself in the browser; the app carries on once you are in.'
+  if (o.captcha) return `This page ${ROBOT_NOTE.replace(/^This site /, '')}`
+  if (!o.mailConnected) return 'Resetting the password needs Gmail connected in Settings. Reset it yourself with "Forgot password" in the browser; the app carries on once you are in.'
+  if (o.lastResetAt && o.now - o.lastResetAt < RESET_EVERY_MS) return 'The app already reset this site\'s password in the last 24 hours and will not do it again so soon. Sign in yourself in the browser; the app carries on once you are in.'
+  return ''
+}
+
+/** True when the site's own words say the account is already there. */
+// Only real error wording: "Already have an account? Sign in" (a link on nearly every create page) must not match.
+export const saysAccountExists = (t: string): boolean => /already (exists?|registered|in use|been (used|registered|taken)|associated with an? (existing )?account)(?!\s*\?)|account (with this (e-?mail|username) )?(already )?exists|(e-?mail|username|user name) (is |has )?(already )?(in use|taken|registered|exists|associated)|(user|account) already exists|duplicate (e-?mail|user|account)/i.test(t)
+
+const genericCreateTried = new Set<string>()
+const resetTried = new Set<string>()
+const SITE_ERRORS = '[role="alert"], .help-block, [id*="error" i], .error, .errors, .errorMessage, .error-message, [class*="error" i], [class*="invalid" i]'
+const readErrors = async (p: Page): Promise<string> =>
+  [...new Set((await p.locator(SITE_ERRORS).locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean))].join(' ').slice(0, 200)
+
+/** Presses a button; some sites lay an invisible layer over it, so a second, forced click goes to whatever is on top. */
+async function pressButton(b: Locator): Promise<void> {
+  await b.click({ timeout: 4000 }).catch(() => b.click({ timeout: 3000, force: true }).catch(() => {}))
+}
+
+interface PageScan {
+  fields: { i: number; tag: string; type: string; attrs: string; label: string; value: string; required: boolean }[]
+  boxes: { i: number; text: string; required: boolean; checked: boolean; disabled: boolean }[]
+  buttons: { i: number; text: string; disabled: boolean }[]
+  text: string
+  pwHint: string
+}
+/** Reads the create-account form (the one holding the password boxes) and tags what it finds so each can be reached again. */
+async function scanAccountForm(p: Page): Promise<PageScan> {
+  return p.evaluate(() => {
+    const vis = (e: Element): boolean => { const r = (e as HTMLElement).getBoundingClientRect(); const s = getComputedStyle(e as HTMLElement); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' }
+    const pw = Array.from(document.querySelectorAll('input[type="password"]')).find(vis)
+    const root: Element = pw?.closest('form') || pw?.parentElement?.parentElement?.parentElement || document.body
+    const labelOf = (e: Element): string => {
+      const id = e.getAttribute('id'); const parts: string[] = []
+      if (id) document.querySelectorAll(`label[for="${CSS.escape(id)}"]`).forEach(l => parts.push((l as HTMLElement).innerText || l.textContent || ''))
+      const wrap = e.closest('label'); if (wrap) parts.push((wrap as HTMLElement).innerText || wrap.textContent || '')
+      const by = e.getAttribute('aria-labelledby'); if (by) by.split(/\s+/).forEach(x => { const n = document.getElementById(x); if (n) parts.push(n.textContent || '') })
+      parts.push(e.getAttribute('aria-label') || '')
+      return parts.join(' ').replace(/\s+/g, ' ').trim()
+    }
+    let n = 0
+    const fields: PageScan['fields'] = []
+    root.querySelectorAll('input, select, textarea').forEach(e => {
+      const el = e as HTMLInputElement; const type = (el.getAttribute('type') || 'text').toLowerCase()
+      if (['hidden', 'password', 'checkbox', 'radio', 'submit', 'button', 'file', 'image', 'reset'].includes(type) || !vis(el)) return
+      const label = labelOf(el)
+      el.setAttribute('data-ih-acct', String(n))
+      fields.push({ i: n++, tag: el.tagName.toLowerCase(), type, attrs: [el.name, el.id, el.getAttribute('autocomplete'), el.placeholder, label].join(' '), label: label || el.placeholder || el.name, value: el.value || '', required: el.required || el.getAttribute('aria-required') === 'true' || /\*/.test(label) })
+    })
+    const boxes: PageScan['boxes'] = []
+    root.querySelectorAll('input[type="checkbox"]').forEach(e => {
+      const el = e as HTMLInputElement
+      let text = labelOf(el) || ((el.parentElement as HTMLElement | null)?.innerText || '').slice(0, 300)
+      text = text.replace(/\s+/g, ' ').trim()
+      el.setAttribute('data-ih-acct', `cb${n}`)
+      boxes.push({ i: n++, text, required: el.required || el.getAttribute('aria-required') === 'true' || /\*/.test(text), checked: el.checked, disabled: el.disabled })
+    })
+    const buttons: PageScan['buttons'] = []
+    root.querySelectorAll('button, input[type="submit"], [role="button"]').forEach(e => {
+      if (!vis(e)) return
+      const el = e as HTMLInputElement
+      el.setAttribute('data-ih-acct', `bt${n}`)
+      buttons.push({ i: n++, text: (el.value && el.tagName === 'INPUT' ? el.value : (el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim(), disabled: el.disabled || el.getAttribute('aria-disabled') === 'true' })
+    })
+    // The password rules: the box's own label and description, the few elements right after it, and any block named as rules/hints.
+    const parts: string[] = []
+    if (pw) {
+      parts.push(labelOf(pw))
+      ;(pw.getAttribute('aria-describedby') || '').split(/\s+/).forEach(x => { const d = document.getElementById(x); if (d) parts.push(d.textContent || '') })
+      for (let e: Element | null = pw, hops = 0; e && hops < 2; e = e.parentElement, hops++) { let sib = e.nextElementSibling; for (let k = 0; sib && k < 2; k++, sib = sib.nextElementSibling) { if (sib.querySelector('input, select, textarea, button')) break; parts.push((sib as HTMLElement).innerText || '') } }
+    }
+    root.querySelectorAll('[class*="rule" i], [class*="hint" i], [class*="requirement" i], [class*="policy" i], [id*="rule" i], [id*="hint" i], [id*="requirement" i]').forEach(e => { if (!e.querySelector('input, select')) parts.push((e as HTMLElement).innerText || '') })
+    return { fields, boxes, buttons, text: ((root as HTMLElement).innerText || '').slice(0, 2500), pwHint: parts.join(' ').replace(/\s+/g, ' ').slice(0, 800) }
+  })
+}
+
+/**
+ * Fills a create-account form (any site) and presses its create button.
+ * 'created': the page moved on (res.note says what is left); 'exists': the site says the account is already there;
+ * 'combined': no create button, the account is made together with the application (left to the person, as before);
+ * 'stopped': something needs the person (res.note says what).
+ */
+async function genericCreate(p: Page, login: { email: string; password: string }, profile: Profile | undefined, res: PrefillResult): Promise<'created' | 'exists' | 'combined' | 'stopped'> {
+  res.page = 'Create account'
+  const scan = await scanAccountForm(p)
+  const at = (sel: string): Locator => p.locator(`[data-ih-acct="${sel}"]`).first()
+  for (const f of scan.fields) {
+    const kind = classifyAccountField(f.attrs, f.type)
+    const value = kind === 'email' || kind === 'emailConfirm' ? login.email : kind === 'first' ? profile?.firstName : kind === 'last' ? profile?.lastName
+      : kind === 'full' ? `${profile?.firstName || ''} ${profile?.lastName || ''}`.trim() : kind === 'phone' ? (profile?.phone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '') : ''
+    if (!value || f.tag !== 'input' || (f.value.trim() && kind !== 'email' && kind !== 'emailConfirm')) continue
+    await typeInto(at(String(f.i)), value, true)
+    f.value = value
+    res.filled.push(kind === 'email' ? 'Email' : kind === 'emailConfirm' ? 'Confirm email' : kind === 'first' ? 'First name' : kind === 'last' ? 'Last name' : kind === 'full' ? 'Name' : 'Phone')
+  }
+  const pws = p.locator('input[type="password"]:visible')
+  const n = await pws.count().catch(() => 0)
+  for (let i = 0; i < Math.min(n, 2); i++) await typeInto(pws.nth(i), login.password, true)
+  res.filled.push('Password', 'Confirm password')
+  // What the page itself says about its password rules.
+  const gap = passwordGap(login.password, scan.pwHint)
+  if (gap) { res.note = `This site needs a password with ${gap}, and your saved one does not fit. Type a password here yourself, accept its terms and press Create. The app carries on once you are in.`; return 'stopped' }
+  // Other required boxes the app has no value for (a country, a company, a date) are the person's.
+  const missing = scan.fields.filter(f => f.required && !f.value.trim() && classifyAccountField(f.attrs, f.type) === 'other').map(f => f.label.replace(/[*:]/g, '').trim()).filter(Boolean)
+  if (missing.length) { res.note = `The account form also asks for: ${missing.slice(0, 4).join(', ')}. Fill that in and press Create yourself; the app carries on once you are in.`; return 'stopped' }
+  if (await hasCaptcha(p)) { res.note = `Filled the account form. ${ROBOT_NOTE}`; return 'stopped' }
+  const btnIdx = pickCreateButton(scan.buttons.map(b => b.text))
+  if (btnIdx < 0) return 'combined'
+  const button = scan.buttons[btnIdx]
+  // Agreements: only those the site requires. The create button staying disabled counts as the site requiring them.
+  for (const b of scan.boxes) {
+    if (b.checked || b.disabled) continue
+    if (!mayTickAgreement({ text: b.text, required: b.required, gatesButton: button.disabled })) continue
+    const box = at(`cb${b.i}`)
+    if (!(await box.check({ force: true, timeout: 3000 }).then(() => true).catch(() => false))) await box.click({ force: true, timeout: 3000 }).catch(() => {})
+    if (await box.isChecked().catch(() => false)) res.filled.push(`Ticked: ${b.text.slice(0, 60)}`)
+  }
+  const btn = at(`bt${button.i}`)
+  await p.waitForTimeout(300)
+  if (await btn.isDisabled().catch(() => false)) { res.note = 'The create button stays disabled, so the site wants something the app does not know how to give (a required box it will not tick, or a field it cannot fill). Finish the form and press Create yourself; the app carries on once you are in.'; return 'stopped' }
+  const before = p.url()
+  await pressButton(btn)
+  res.filled.push('Pressed Create Account')
+  let moved = false
+  for (let i = 0; i < 30 && !moved; i++) { await p.waitForTimeout(500); moved = p.url() !== before || (await p.locator('input[type="password"]:visible').count().catch(() => 1)) === 0 }
+  const err = await readErrors(p)
+  const body = (await p.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 3000)
+  // Only the site's own error text decides this, never the whole page ("Already have an account? Sign in" is on most of them).
+  if (saysAccountExists(err)) return 'exists'
+  if (!moved) { res.note = `${err ? `The site says: "${err}". ` : 'The account page did not move on. '}Finish creating the account yourself in the browser; the app carries on once you are in.`; return 'stopped' }
+  if (/verification email|verify your (e-?mail|account)|confirm your (e-?mail|account)|check your (e-?mail|inbox)|sent (you )?an? (e-?mail|message|link)|activation (e-?mail|link)/i.test(body)) {
+    res.note = 'Created your account with your saved email and password. The site sent a verification email: the app opens it from Gmail when Gmail is connected.'
+    return 'created'
+  }
+  res.note = 'Created your account with your saved email and password. The application is filled as it appears.'
+  return 'created'
+}
+
+/** Waits for the sign-in boxes to go (and stay gone), which is how a sign-in that worked looks. */
+async function passwordBoxesGone(p: Page): Promise<boolean> {
+  for (let i = 0, clear = 0; i < 14; i++) {
+    await p.waitForTimeout(1000)
+    await p.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {})
+    clear = (await p.locator('input[type="password"]:visible').count().catch(() => 1)) === 0 ? clear + 1 : 0
+    if (clear >= 3) return true
+  }
+  return false
+}
+
+/**
+ * The saved password is refused or the account exists: resets that site's password to the saved one through the
+ * site's own "Forgot password" email (found in Gmail, read-only) and signs in once. 'skipped': not opted in or not
+ * allowed (res.note says why when the person should know); 'stopped': started but something needs the person
+ * (res.note says what); 'done': signed in. Never on a page that is not https or shows a robot check, at most once
+ * per site per 24 hours, and the sign-in after it is a single try.
+ */
+async function resetPassword(p: Page, login: { email: string; password: string }, hooks: WorkdayHooks, key: string, hosts: string[],
+  opts: { signInUrl: string; toSignIn?: () => Promise<void> }, res: PrefillResult): Promise<'skipped' | 'stopped' | 'done'> {
+  if (!hooks.resetToSavedPassword) return 'skipped'
+  if (resetTried.has(key)) return 'skipped'
+  const forgot = (): Locator => p.locator('a, button, [role="button"], [data-automation-id="forgotPasswordLink"]').locator('visible=true').filter({ hasText: /forgot|reset (your )?password|can.?t (sign|log) in/i }).first()
+  if (!(await forgot().isVisible().catch(() => false))) {
+    await (opts.toSignIn ? opts.toSignIn() : p.goto(opts.signInUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {}))
+    await p.waitForTimeout(1000)
+  }
+  const block = resetBlock({ url: p.url(), captcha: await hasCaptcha(p), mailConnected: !!hooks.mail?.connected(), lastResetAt: hooks.lastReset?.(key) || 0, now: Date.now() })
+  if (block) { res.note = block; return 'stopped' }
+  if (!(await forgot().isVisible().catch(() => false))) { res.note = 'The saved password was refused and the app found no "Forgot password" link to reset it. Reset it yourself in the browser; the app carries on once you are in.'; return 'stopped' }
+  resetTried.add(key)
+  const stop = (why: string): 'stopped' => { res.note = why; return 'stopped' }
+  await forgot().click().catch(() => {})
+  await p.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {})
+  await p.waitForTimeout(1500)
+  if (await hasCaptcha(p)) return stop(`The reset page ${ROBOT_NOTE.replace(/^This site /, '')}`)
+  if (!p.url().startsWith('https://')) return stop('The reset page is not on a secure (https) address, so the app did not type anything there. Reset the password yourself in the browser.')
+  const box = p.locator(`${EMAIL_BOX}, input[data-automation-id="email"], input[type="text"]`).locator('visible=true').first()
+  if (!(await box.isVisible().catch(() => false))) return stop('The "Forgot password" page has no email box the app could find. Reset the password yourself in the browser; the app carries on once you are in.')
+  await typeInto(box, login.email, true)
+  const form = box.locator('xpath=ancestor::form[1]')
+  let send = form.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /reset|send|submit|continue|next|e-?mail me|recover/i }).first()
+  if (!(await send.isVisible().catch(() => false))) send = p.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /reset|send|submit|continue|next|e-?mail me|recover/i }).first()
+  if (!(await send.isVisible().catch(() => false))) return stop('The "Forgot password" page has no send button the app could find. Reset the password yourself in the browser.')
+  const since = Date.now()
+  hooks.markReset?.(key)
+  await pressButton(send)
+  res.filled.push('Asked the site to email a password reset')
+  await p.waitForTimeout(2500)
+  const got = await hooks.mail!.findReset({ since, hints: siteHints(hosts), domains: hosts, waitMs: 90_000 }).catch(() => null)
+  if (!got) return stop('Asked the site to email a password reset, but no reset email arrived in Gmail within 90 seconds. The app does not ask again today. Reset the password yourself in the browser; the app carries on once you are in.')
+  const tab = await p.context().newPage()
+  try {
+    await tab.goto(got.link, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+    await tab.waitForTimeout(1500)
+    if (!tab.url().startsWith('https://')) return stop('The reset link did not open on a secure (https) address, so the app did not use it. Reset the password yourself in the browser.')
+    if (await hasCaptcha(tab)) return stop(`The reset page ${ROBOT_NOTE.replace(/^This site /, '')}`)
+    const pws = tab.locator('input[type="password"]:visible')
+    await pws.first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    const n = await pws.count().catch(() => 0)
+    if (n < 1 || n > 2) return stop('The reset link did not open a simple new-password page, so the app stopped. Open the reset email and set the password yourself; the app carries on once you are in.')
+    const gap = passwordGap(login.password, (await tab.locator('body').innerText().catch(() => '')).slice(0, 2500))
+    if (gap) return stop(`This site needs a password with ${gap}, and your saved one does not fit. Open the reset email and set a password yourself; the app carries on once you are in.`)
+    for (let i = 0; i < n; i++) await typeInto(pws.nth(i), login.password, true)
+    const f2 = pws.first().locator('xpath=ancestor::form[1]')
+    let set = f2.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /reset|save|submit|change|update|set|continue|confirm/i }).first()
+    if (!(await set.isVisible().catch(() => false))) set = tab.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: /reset|save|submit|change|update|set|continue|confirm/i }).first()
+    if (!(await set.isVisible().catch(() => false))) return stop('The new-password page has no save button the app could find. Set the password yourself from the reset email.')
+    await pressButton(set)
+    let ok = false
+    for (let i = 0; i < 24 && !ok; i++) { await tab.waitForTimeout(500); ok = (await tab.locator('input[type="password"]:visible').count().catch(() => 1)) === 0 || /password (has been |was )?(reset|changed|updated|saved)|successfully|success/i.test(await tab.locator('body').innerText().catch(() => '')) }
+    if (!ok) { const err = await readErrors(tab); return stop(`${err ? `The site says: "${err}". ` : 'The new-password page did not accept the password. '}Set the password yourself from the reset email; the app carries on once you are in.`) }
+  } finally { await tab.close().catch(() => {}) }
+  res.filled.push('Set the password to your saved one')
+  // One sign-in with the new password.
+  await p.goto(opts.signInUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+  await p.waitForTimeout(1500)
+  if (isWorkdayUrl(p.url())) {
+    await openEmailSignIn(p); await toSignIn(p)
+    if (!(await typeLogin(p, login))) return stop('Reset the password, but the sign-in form did not take the login, so the app did not press Sign In. Sign in yourself in the browser; the app carries on once you are in.')
+    await pressWd(p, 'signInSubmitButton')
+  } else {
+    if (!(await pwVisible(p))) { res.note = 'Reset this site\'s password to your saved one. The site no longer shows a sign-in form, so you look to be signed in. The application is filled as it appears.'; return 'done' }
+    const em = p.locator(EMAIL_BOX).locator('visible=true').first()
+    if (await em.isVisible().catch(() => false)) await typeInto(em, login.email, true)
+    await typeInto(p.locator('input[type="password"]:visible').first(), login.password, true)
+    const sform = p.locator('form:has(input[type="password"])').first()
+    const go = sform.locator('button:visible, input[type="submit"]:visible').filter({ hasText: /sign in|log ?in|continue|next/i }).first()
+    if (await go.isVisible().catch(() => false)) await pressButton(go); else await p.locator('input[type="password"]:visible').first().press('Enter').catch(() => {})
+  }
+  res.filled.push('Signed in once with your saved login')
+  if (await passwordBoxesGone(p)) { res.note = 'Reset this site\'s password to your saved one and signed in. The application is filled as it appears.'; return 'done' }
+  const err = isWorkdayUrl(p.url()) ? await wdError(p) : await readErrors(p)
+  return stop(`Reset the password, but the sign-in with it was not accepted${err ? ` ("${err.replace(/"/g, "'")}")` : ''}. The app tries no further, so the account cannot get locked. Sign in yourself in the browser; the app carries on once you are in.`)
+}
+
+/**
+ * The account is there but the saved password is not accepted. Resets the password when the person opted in;
+ * otherwise says exactly what is left. `sure`: the site said the account exists (not just a refused sign-in).
+ */
+async function existingAccount(p: Page, login: { email: string; password: string }, hooks: WorkdayHooks, res: PrefillResult, key: string, hosts: string[], signInUrl: string, sure: boolean, toSignIn?: () => Promise<void>): Promise<'skipped' | 'stopped' | 'done'> {
+  const r = await resetPassword(p, login, hooks, key, hosts, { signInUrl, toSignIn }, res)
+  if (r === 'skipped' && sure) res.note = `An account with ${login.email} already exists on ${hostOf(signInUrl) || 'this site'}, but its password is not your saved one, so the app is not in. It will not try again here. Sign in yourself ("Forgot password" works), or turn on the reset option in Settings › Job site login (needs Gmail); the app carries on once you are in.`
+  return r
+}
+
+async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site = '', signInUrl = ''): Promise<PrefillResult> {
   const res = blank('Sign in')
   // Sign-in hosts can be shared by many employers (career4.successfactors.com serves Westinghouse, Dana, Hatch...),
   // each with its own account, so tries and refusals are kept per employer: the job's own site, when known.
   const shown = hostOf(p.url())
   const host = site && site !== shown ? `${shown}|${site}` : shown
+  const startUrl = signInUrl || p.url()
   const manual = 'Sign in or create the account yourself in the browser; the app fills the application as soon as you are in.'
   if (!p.url().startsWith('https://')) { res.note = `This sign-in page is not on a secure (https) address, so the app did not type your password. ${manual}`; return res }
   if (siteRejected.has(host)) { res.note = `${shown} rejected the saved login earlier, so the app will not try it again here. ${manual}`; return res }
@@ -2722,13 +3061,30 @@ async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site 
     // Account creation is tried once per site: pressing it again on a page that did not move on only repeats the failure.
     if (siteCreateTried.has(host)) { res.page = 'Create account'; res.note = 'The app already tried to create an account on this site and the page did not move on. Finish the account yourself in the browser; the app carries on once you are in.'; return res }
     siteCreateTried.add(host)
-    await successFactorsCreate(p, login, profile, hooks, res)
+    if ((await successFactorsCreate(p, login, profile, hooks, res)) === 'exists') {
+      siteRejected.add(host)
+      if ((await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, true)) === 'done') siteSignedIn.set(host, Date.now())
+    }
     return res
   }
   if (count > 1) {
     res.page = 'Create account'
     res.filled.push('Password', 'Confirm password')
-    res.note = 'Filled the account form with your saved email and password. Complete anything else it asks, accept its terms if you agree, and press the create button yourself. The app carries on once you are in.'
+    if (!hooks.autoCreate) {
+      res.note = 'Filled the account form with your saved email and password. Complete anything else it asks, accept its terms if you agree, and press the create button yourself. To have the app do that too, turn on "Create job-site accounts for me" in Settings. The app carries on once you are in.'
+      return res
+    }
+    // One create attempt per site per run (a page that did not move on is never pressed again).
+    if (genericCreateTried.has(host)) { res.note = 'The app already tried to create an account on this site and the page did not move on. Finish the account yourself in the browser; the app carries on once you are in.'; return res }
+    genericCreateTried.add(host)
+    const out = await genericCreate(p, login, profile, res)
+    if (out === 'combined') {
+      res.note = 'This site creates the account together with the application on one page, which the app does not fill yet. The account fields are filled; finish it yourself or sign in (if you have an account) in the browser.'
+    } else if (out === 'created') { siteSignedIn.set(host, Date.now()) }
+    else if (out === 'exists') {
+      siteRejected.add(host)
+      if ((await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, true)) === 'done') siteSignedIn.set(host, Date.now())
+    }
     return res
   }
   res.filled.push('Password')
@@ -2776,17 +3132,26 @@ async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site 
     }
     if (await p.locator('#fbclc_pwdConf').first().waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)) {
       res.filled.push('Sign-in was not accepted, so the app opened Create an Account')
-      await successFactorsCreate(p, login, profile, hooks, res)
+      if ((await successFactorsCreate(p, login, profile, hooks, res)) === 'exists') {
+        siteRejected.add(host)
+        if ((await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, true)) === 'done') siteSignedIn.set(host, Date.now())
+      }
       return res
     }
     if ((await p.locator('input[type="password"]:visible').count().catch(() => 0)) > 1) {
-      const again = await siteSignIn(p, hooks, profile, site)
+      const again = await siteSignIn(p, hooks, profile, site, startUrl)
       again.filled.unshift('Sign-in was not accepted, so the app opened the create-account page')
       return again
     }
   }
   // Marked only now: the create-account page above is filled by calling this function again, which would stop at the mark.
   siteRejected.add(host)
+  // No create-account page to try (or none left): the account is probably there under another password.
+  if (hooks.resetToSavedPassword) {
+    const r = await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, false)
+    if (r === 'done') { siteSignedIn.set(host, Date.now()); return res }
+    if (r === 'stopped') return res
+  }
   const err = (await p.locator('[role="alert"], .error, .errorMessage, [class*="error" i]').locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 160)
   res.note = `${err ? `The site says: "${err}". ` : 'The site did not accept the saved login. '}If you have no account here yet, create one in the browser with the same email and password. The app will not retry on this site, so the account cannot get locked. It carries on once you are in.`
   return res
@@ -2865,7 +3230,7 @@ export async function fillAgain(args: Args, hooks: WorkdayHooks): Promise<Prefil
 }
 
 /** For tests: fill whatever page is open, without the Workday walk. */
-export const _test = { shouldUploadByButton, detectWorkday, tenantOf, resumeUploadTrigger, isLocationBox, listedCountryAnswer, hearAboutAnswer, educationInProgressOption, ownAddressPart, polishAnswer, cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, studyBroader, pickStudy, guardStudy, isStudy, withSaved, ruleAnswer, RULES, successFactorsApply, siteSignIn, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
+export const _test = { shouldUploadByButton, detectWorkday, tenantOf, resumeUploadTrigger, isLocationBox, listedCountryAnswer, hearAboutAnswer, educationInProgressOption, ownAddressPart, polishAnswer, cleanWdError, removeEmptyWorkdayBlocks, attachSuccessFactorsFiles, applyAnswer, ownValue, mustTick, never, sameDiscipline, fillStudy, addSuccessFactorsEducation, studyChooser, studyTerms, studyBroader, pickStudy, guardStudy, isStudy, withSaved, ruleAnswer, RULES, successFactorsApply, siteSignIn, mayTickAgreement, classifyAccountField, passwordGap, pickCreateButton, siteHints, resetBlock, saysAccountExists, pages: (): string[] => (context?.pages() || []).map(x => x.url()), stopWatching, pressContinue, prefill, closeBrowser,  collectAll, attachFiles, fillCurrentPage, bestOption, workdayStep, pickInCombobox, visibleOptions }
 
 /** A fresh tab in the application browser, for auto-apply. */
 async function newTab(profileDir: string, hidden = false): Promise<Page> {

@@ -189,12 +189,13 @@ export function extract(subject: string, text: string, links: string[], kind: 'v
  * reset link) received after `since` (ms), from a sender or about a company matching `hint` (e.g. the Workday tenant
  * "jabil"). Waits up to `waitMs`, checking every 5 seconds, since mail takes a moment.
  */
-export async function findVerification(opts: { since: number; hint?: string; waitMs?: number; kind?: 'verify' | 'reset' }): Promise<Verification | null> {
+export async function findVerification(opts: { since: number; hint?: string; waitMs?: number; kind?: 'verify' | 'reset'; accept?: (v: Verification) => boolean }): Promise<Verification | null> {
   if (!connected()) return null
   const kind = opts.kind || 'verify'
   const end = Date.now() + (opts.waitMs ?? 90_000)
   const after = Math.floor((opts.since - 60_000) / 1000)   // a minute of slack for clock differences
-  const hint = (opts.hint || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  // `hint` may list alternatives separated by "|" ("jabil|myworkday"): any one of them in the email will do.
+  const hints = (opts.hint || '').split('|').map(h => h.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
   // Searched narrowly: a busy inbox (application receipts, job alerts) otherwise pushes the one email wanted out of the first page.
   const words = kind === 'reset' ? '(reset OR password OR forgot)' : '(verify OR verification OR confirm OR activate OR code OR passcode OR "one-time")'
   const q = `after:${after} -in:chats ${words}`
@@ -215,15 +216,61 @@ export async function findVerification(opts: { since: number; hint?: string; wai
       // Not a job site's account email: never looked at again in this search.
       if ((!SITE_SENDER.test(from) && !marker.test(subject)) || !marker.test(`${subject} ${text.slice(0, 3000)}`)) { seen.add(id); continue }
       if (kind === 'verify' && RESET_WORDS.test(subject)) { seen.add(id); continue }
-      if (hint && !`${from} ${subject} ${text.slice(0, 4000)}`.toLowerCase().replace(/[^a-z0-9]/g, '').includes(hint)) { seen.add(id); continue }
+      if (hints.length) { const hay = `${from} ${subject} ${text.slice(0, 4000)}`.toLowerCase().replace(/[^a-z0-9]/g, ''); if (!hints.some(h => hay.includes(h))) { seen.add(id); continue } }
       const links = [...parts.html.join('\n').matchAll(/href="(https:\/\/[^"]+)"/gi)].map(x => x[1].replace(/&amp;/g, '&'))
         .concat([...text.matchAll(/https:\/\/\S+/g)].map(x => x[0].replace(/[).,>]+$/, '')))
       const got = extract(subject, text, links, kind)
       if (got.code || got.link) found.push({ ...got, from, subject, at })
       else seen.add(id)
     }
-    if (found.length) return found.sort((a, b) => b.at - a.at)[0]
+    // `accept` lets the caller skip a newer email it cannot use (a link on a foreign domain) and take the next one.
+    const usable = opts.accept ? found.filter(opts.accept) : found
+    if (usable.length) return usable.sort((a, b) => b.at - a.at)[0]
     if (Date.now() >= end) return null
     await new Promise(r => setTimeout(r, 5000))
   }
+}
+
+/** The part of a host that names its owner: "careers.acme.com" and "acme.com" both give "acme.com" ("acme.co.uk" gives "acme.co.uk"). */
+export const registrable = (host: string): string => {
+  const l = host.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean)
+  if (l.length <= 2) return l.join('.')
+  return l.slice(/^(co|com|org|net|gov|ac|edu)$/.test(l[l.length - 2]) && l[l.length - 1].length === 2 ? -3 : -2).join('.')
+}
+const KNOWN_ATS = /(^|\.)(myworkday(jobs|site)?\.com|workday\.com|taleo\.net|oraclecloud\.com|successfactors\.(com|eu)|sapsf\.(com|eu)|icims\.com|phenompeople\.com|avature\.net|smartrecruiters\.com|ultipro\.com|ukg\.com|eightfold\.ai|jobvite\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|bamboohr\.com|brassring\.com|kenexa\.com)$/i
+/**
+ * Whether a password-reset link is safe to open: https only, and on the employer's own site (one of `domains`), the
+ * sender's own domain, or a known job-site platform. `strict` leaves out the sender's domain.
+ */
+export function resetLinkOk(link: string, from: string, domains: string[], strict = false): boolean {
+  let u: URL
+  try { u = new URL(link) } catch { return false }
+  if (u.protocol !== 'https:') return false
+  const reg = registrable(u.hostname)
+  if (domains.some(d => d && registrable(d) === reg)) return true
+  if (KNOWN_ATS.test(u.hostname)) return true
+  if (strict) return false
+  const sender = from.match(/@([a-z0-9.-]+)/i)?.[1]
+  return !!sender && registrable(sender) === reg
+}
+
+/**
+ * The password-reset link a site emailed after `since` (ms). Looks first for mail that names the employer (`hints`),
+ * then for any reset mail whose link is on the employer's own domain (`domains`) or a known job-site platform.
+ * Read-only: it only reads Gmail, the scope never allows sending or changing mail. Null when none arrives within `waitMs`.
+ */
+export async function findReset(opts: { since: number; hints?: string[]; domains?: string[]; waitMs?: number }): Promise<{ link: string; from: string; subject: string; at: number } | null> {
+  if (!connected()) return null
+  const total = opts.waitMs ?? 90_000
+  const domains = opts.domains || []
+  const hints = (opts.hints || []).filter(Boolean)
+  const t0 = Date.now()
+  const accept = (strict: boolean) => (v: Verification): boolean => !!v.link && resetLinkOk(v.link, v.from, domains, strict)
+  const take = (v: Verification | null, strict: boolean): { link: string; from: string; subject: string; at: number } | null =>
+    v?.link && resetLinkOk(v.link, v.from, domains, strict) ? { link: v.link, from: v.from, subject: v.subject, at: v.at } : null
+  if (hints.length) {
+    const named = take(await findVerification({ since: opts.since, hint: hints.join('|'), waitMs: Math.round(total / 2), kind: 'reset', accept: accept(false) }), false)
+    if (named) return named
+  }
+  return take(await findVerification({ since: opts.since, waitMs: Math.max(0, total - (Date.now() - t0)), kind: 'reset', accept: accept(true) }), true)
 }
