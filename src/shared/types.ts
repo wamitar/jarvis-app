@@ -131,7 +131,7 @@ export interface Settings {
   scoreModel: string; writeModel: string
   aiProvider?: 'claude' | 'codex'   // which signed-in AI tool does the work (Claude Code or Codex); models are tiers: haiku / sonnet / opus
   workdayAutoCreate: boolean   // "create job-site accounts for me" on every site (the key keeps its old name): required terms ticked, Create pressed
-  resetToSavedPassword?: boolean // opt-in (off unless true): when a site refuses the saved password or says the account exists, reset that site's password to the saved one through the reset email in Gmail
+  resetToSavedPassword?: boolean // on unless false (the user asked for it): when a site refuses the saved password or says the account exists, reset that site's password to the saved one through the reset email in Gmail
   workdayAutoContinue?: boolean // press Save and Continue between Workday pages (on unless set to false); never Submit
   gmailClientId?: string; gmailClientSecret?: string   // the user's own Google OAuth desktop client, for read-only Gmail
   autoApplyWindow?: 'hidden' | 'minimized'   // auto-apply's Chrome: no window at all (default) or a minimized window

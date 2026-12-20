@@ -380,7 +380,7 @@ function handlers(): void {
     isKnown: tenant => db.kvGet<string[]>('workdayTenants', []).includes(tenant),
     markKnown: tenant => { const t = db.kvGet<string[]>('workdayTenants', []); if (!t.includes(tenant)) db.kvSet('workdayTenants', [...t, tenant]) },
     autoCreate: settings().workdayAutoCreate,
-    resetToSavedPassword: settings().resetToSavedPassword === true,
+    resetToSavedPassword: settings().resetToSavedPassword !== false,   // on unless the user turned it off
     mail: { connected: () => gmail.connected(), findReset: o => gmail.findReset(o) },
     // One password reset per site per 24 hours, kept across runs.
     lastReset: host => db.kvGet<Record<string, number>>('passwordResets', {})[host] || 0,

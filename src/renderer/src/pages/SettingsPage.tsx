@@ -167,7 +167,7 @@ export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStat
           <span><b>Create job-site accounts for me (all sites).</b> On a create-account form (Workday, Taleo, Oracle, SuccessFactors, iCIMS, Phenom, Avature and others) the app fills your saved email and password and your name, ticks only the agreements the site requires (never newsletters, job alerts or marketing), and presses Create. This accepts that employer's terms on your behalf. Robot checks and unsecure pages are always left to you.</span>
         </label>
         <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
-          <input type="checkbox" style={{ marginTop: 3 }} checked={s.resetToSavedPassword === true} onChange={e => save({ ...s, resetToSavedPassword: e.target.checked }, e.target.checked ? 'If a site refuses the saved password, the app may reset it (once per site per day).' : 'The app never resets a site\'s password.')} />
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.resetToSavedPassword !== false} onChange={e => save({ ...s, resetToSavedPassword: e.target.checked }, e.target.checked ? 'If a site refuses the saved password, the app may reset it (once per site per day).' : 'The app never resets a site\'s password.')} />
           <span>If an account already exists and the saved password is refused, reset that site's password to my saved one using the reset email in Gmail. Needs Gmail connected. At most one reset per site per day; never on a robot check.</span>
         </label>
         <label className="check small" style={{ marginTop: 10, alignItems: 'flex-start' }}>
