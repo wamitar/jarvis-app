@@ -48,6 +48,44 @@ const MAIL_PILL: Record<MailHighlightItem['kind'], string> = { offer: 'good', in
 const ORDER: JobStatus[] = ['offer', 'interview', 'applied', 'tailored', 'saved', 'rejected']
 const DONE: JobStatus[] = ['applied', 'interview', 'offer', 'rejected']
 
+// Canadian provinces and territories for the History filter: code, name, and how a location names it
+// ("Calgary, AB", "Surrey, British Columbia, Canada", or a big city alone, as "CAN - Ottawa, Canada" does).
+const PROVINCES: [string, string, RegExp][] = [
+  ['ON', 'Ontario', /,\s*ON\b|\bontario\b|\b(toronto|ottawa|mississauga|waterloo|kitchener|hamilton|brampton|markham)\b/i],
+  ['QC', 'Quebec', /,\s*QC\b|\bqu[eé]bec\b|\b(montr[eé]al|laval|longueuil|gatineau|sherbrooke)\b/i],
+  ['BC', 'British Columbia', /,\s*BC\b|\bbritish columbia\b|\b(vancouver|burnaby|surrey|richmond, bc|victoria, bc|kelowna)\b/i],
+  ['AB', 'Alberta', /,\s*AB\b|\balberta\b|\b(calgary|edmonton|fort mcmurray|red deer)\b/i],
+  ['MB', 'Manitoba', /,\s*MB\b|\bmanitoba\b|\bwinnipeg\b/i],
+  ['SK', 'Saskatchewan', /,\s*SK\b|\bsaskatchewan\b|\b(saskatoon|regina)\b/i],
+  ['NS', 'Nova Scotia', /,\s*NS\b|\bnova scotia\b|\bhalifax\b/i],
+  ['NB', 'New Brunswick', /,\s*NB\b|\bnew brunswick\b|\b(moncton|fredericton|saint john)\b/i],
+  ['NL', 'Newfoundland and Labrador', /,\s*NL\b|\bnewfoundland\b|\bst\.? john's\b/i],
+  ['PE', 'Prince Edward Island', /,\s*PE\b|\bprince edward island\b|\bcharlottetown\b/i],
+  ['YT', 'Yukon', /,\s*YT\b|\byukon\b|\bwhitehorse\b/i],
+  ['NT', 'Northwest Territories', /,\s*NT\b|\bnorthwest territories\b|\byellowknife\b/i],
+  ['NU', 'Nunavut', /,\s*NU\b|\bnunavut\b|\biqaluit\b/i]
+]
+
+/** The History filter's name for a place value, e.g. 'Alberta', 'All of Canada'. */
+function placeLabel(place: string): string {
+  if (place === 'canada') return 'All of Canada'
+  if (place === 'outside') return 'Outside Canada'
+  if (place === '?') return 'Canada, province not stated'
+  return PROVINCES.find(([code]) => code === place)?.[1] || place
+}
+
+/** A Canadian job's province code (the first place named, for postings listing several), '?' when the location does not say, null outside Canada. */
+function provinceOf(j: Job): string | null {
+  if (j.region !== 'ontario' && j.region !== 'canada') return null
+  if (j.region === 'ontario') return 'ON'
+  let best: [number, string] | null = null
+  for (const [code, , re] of PROVINCES) {
+    const at = j.location.search(re)
+    if (at >= 0 && (!best || at < best[0])) best = [at, code]
+  }
+  return best ? best[1] : '?'
+}
+
 // Kept outside the component so a running rejection check and its result survive leaving the page and coming back.
 let running = false
 let lastResult: RejectionCheck | null = null
@@ -94,9 +132,12 @@ export function ApplicationsPage({ state, jobs, activity, reload, openJob, gmail
   // Coming back while a check is still running: the main process hands out the same run, so wait on it again.
   useEffect(() => { if (running) void check() }, [])
   const [exporting, setExporting] = useState(false)
+  const [place, setPlace] = useState('all')   // History filter: all, canada, outside, or a province code ('?' = Canada, province unclear)
   const exportXlsx = async (): Promise<void> => {
     setExporting(true)
-    try { const r = await window.api.exportTracker(); if (r) setMsg({ text: `Exported ${r.rows} ${r.rows === 1 ? 'job' : 'jobs'} to ${r.path}`, stopped: true }) }
+    // Exactly the jobs the History filter shows; the file name says which filter.
+    const label = place === 'all' ? '' : placeLabel(place)
+    try { const r = await window.api.exportTracker(rows.map(j => j.id), label); if (r) setMsg({ text: `Exported ${r.rows} ${r.rows === 1 ? 'job' : 'jobs'}${label ? ` (${label})` : ''} to ${r.path}`, stopped: true }) }
     catch (e) { setMsg({ text: errText(e), stopped: false }) } finally { setExporting(false) }
   }
   const summary = (r: RejectionCheck): string => {
@@ -127,7 +168,14 @@ export function ApplicationsPage({ state, jobs, activity, reload, openJob, gmail
   }
   const tasks = activity.tasks.filter(t => !/^Waiting for (Claude|Codex)$/.test(t))
   const count = (s: JobStatus): number => jobs.filter(j => j.status === s).length
-  const rows = jobs.filter(j => ORDER.includes(j.status)).sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || (b.appliedAt || '').localeCompare(a.appliedAt || ''))
+  const tracked = jobs.filter(j => ORDER.includes(j.status)).sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || (b.appliedAt || '').localeCompare(a.appliedAt || ''))
+  const unclear = tracked.some(j => provinceOf(j) === '?')
+  const inPlace = (code: string): number => tracked.filter(j => provinceOf(j) === code).length
+  const rows = tracked.filter(j => {
+    if (place === 'all') return true
+    const p = provinceOf(j)
+    return place === 'canada' ? p !== null : place === 'outside' ? p === null : p === place
+  })
   const set = async (id: string, status: JobStatus): Promise<void> => { await window.api.updateJob(id, { status }); await reload() }
 
   return (
@@ -237,11 +285,21 @@ export function ApplicationsPage({ state, jobs, activity, reload, openJob, gmail
 
       {tab === 'history' && (<>
         <Section title="History" hint="Every job you saved, tailored or applied to."
-          actions={<Menu label={checking || exporting ? 'Working…' : 'More'}>
-            <MenuItem onClick={exportXlsx} disabled={exporting || !rows.length} title="Saves every tracked job as an Excel file">Export to Excel</MenuItem>
+          actions={<Menu label={checking ? 'Working…' : 'More'}>
             <MenuItem onClick={check} disabled={checking || !gmailEmail} title={gmailEmail ? 'Reads your Gmail (read-only) for rejection emails; only new mail is read each time' : 'Connect Gmail in Settings › Connections'}>{checking ? 'Checking email…' : 'Check email for rejections'}</MenuItem>
           </Menu>}>
-          {!rows.length ? <div className="empty"><h2>Nothing here yet</h2><p>Jobs you save, tailor or apply to show up here.</p></div> : (
+          {tracked.length > 0 && <div className="filters" style={{ marginBottom: 10 }}>
+            <select value={place} onChange={e => setPlace(e.target.value)} title="Show jobs in one Canadian province or territory">
+              <option value="all">Everywhere ({tracked.length})</option>
+              <option value="canada">All of Canada ({tracked.filter(j => provinceOf(j) !== null).length})</option>
+              {PROVINCES.map(([code, name]) => <option key={code} value={code}>{name} ({inPlace(code)})</option>)}
+              {unclear && <option value="?">Canada, province not stated ({inPlace('?')})</option>}
+              <option value="outside">Outside Canada ({tracked.filter(j => provinceOf(j) === null).length})</option>
+            </select>
+            <button className="btn ghost sm" onClick={exportXlsx} disabled={exporting || !rows.length} title="Saves the jobs shown below, with the current filter, as an Excel file">{exporting ? 'Exporting…' : `Export to Excel (${rows.length})`}</button>
+          </div>}
+          {!tracked.length ? <div className="empty"><h2>Nothing here yet</h2><p>Jobs you save, tailor or apply to show up here.</p></div>
+          : !rows.length ? <div className="empty"><h2>No jobs here</h2><p>None of your tracked jobs are in this place. <a onClick={() => setPlace('all')}>Show everywhere</a></p></div> : (
             <table>
               <thead><tr><th>Role</th><th>Company</th><th>Location</th><th>Match</th><th>Applied</th><th>Status</th></tr></thead>
               <tbody>{rows.map(j => (

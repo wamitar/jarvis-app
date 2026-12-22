@@ -488,10 +488,13 @@ function handlers(): void {
   }, 'Connecting Gmail')
   let rejectionRun: Promise<unknown> | null = null   // single-flight: a second click or a return to the page joins the run in progress
   h('checkRejections', () => rejectionRun ||= checkRejections(settings().scoreModel).finally(() => { rejectionRun = null }), 'Checking email for rejections')
-  h('exportTracker', async (): Promise<{ path: string; rows: number } | null> => {
-    const pick = await dialog.showSaveDialog(win!, { title: 'Export tracker to Excel', defaultPath: join(app.getPath('documents'), `J.A.R.V.I.S Tracker ${new Date().toISOString().slice(0, 10)}.xlsx`), filters: [{ name: 'Excel', extensions: ['xlsx'] }] })
+  h('exportTracker', async (ids?: string[], label?: string): Promise<{ path: string; rows: number } | null> => {
+    // The History filter's jobs only (ids from the page), named after the filter, e.g. "J.A.R.V.I.S Tracker Alberta 2026-12-22".
+    const only = Array.isArray(ids) ? new Set(ids.filter(x => typeof x === 'string')) : null
+    const tag = typeof label === 'string' ? label.replace(/[^\p{L}\p{N} ,'-]+/gu, '').trim().slice(0, 40) : ''
+    const pick = await dialog.showSaveDialog(win!, { title: 'Export tracker to Excel', defaultPath: join(app.getPath('documents'), `J.A.R.V.I.S Tracker ${tag ? tag + ' ' : ''}${new Date().toISOString().slice(0, 10)}.xlsx`), filters: [{ name: 'Excel', extensions: ['xlsx'] }] })
     if (pick.canceled || !pick.filePath) return null
-    const rows = await exportTracker(db.listJobs(), pick.filePath)
+    const rows = await exportTracker(only ? db.listJobs().filter(j => only.has(j.id)) : db.listJobs(), pick.filePath)
     shell.showItemInFolder(pick.filePath)
     return { path: pick.filePath, rows }
   })

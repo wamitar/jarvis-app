@@ -47,7 +47,7 @@ export interface Api {
   saveAnswers(jobId: string, answers: SavedAnswer[]): Promise<void>   // keeps answers for every later form and clears the job's flag
   clearAllAutoApplyFlags(): Promise<void>
   resetUsage(): Promise<void>
-  exportTracker(): Promise<{ path: string; rows: number } | null>   // asks where to save, writes the tracker as .xlsx (null when cancelled)                        // sets the tokens-used counter back to zero
+  exportTracker(ids?: string[], label?: string): Promise<{ path: string; rows: number } | null>   // asks where to save, writes the tracker as .xlsx: only the given jobs when ids is set, label names the filter in the file name (null when cancelled)                        // sets the tokens-used counter back to zero
   showAutoApplyShot(jobId: string): Promise<void>
   getMailHighlights(): Promise<MailHighlightItem[]>   // status emails kept by the refresh (interview, offer, ...), not dismissed, last 30 days
   dismissMailHighlight(id: string): Promise<void>
