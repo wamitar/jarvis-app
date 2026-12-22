@@ -19,6 +19,7 @@ import { isStopping, checkStop } from '../activity'
 import { bambooHrDetail, fetchBambooHr, fetchSuccessFactors, fetchUkg, fetchWorkable, successFactorsDetail, workableDetail } from './canada'
 import { eightfoldDetail, fetchAmazon, fetchApple, fetchEightfold, fetchGoogle, fetchJibe, fetchOracle, fetchSmartRecruiters, oracleDetail, smartRecruitersDetail } from './bigtech'
 import { fetchIbm, fetchMeta } from './meta-ibm'
+import { fetchCanadaLists } from './canada-lists'
 import { pool, RateLimited, withTimeout } from './util'
 
 // Longest one company's job board may take before it is skipped for this refresh.
@@ -70,7 +71,8 @@ export async function fetchAll(settings: Settings, onProgress: (done: number, to
   const skipped: SkippedBoard[] = []
   const useAdzuna = !!(settings.adzunaAppId && settings.adzunaAppKey)
   const useSimplify = settings.useSimplify !== false && !only.length
-  const total = boards.length + 1 + (useAdzuna ? 1 : 0) + (useSimplify ? 1 : 0)
+  const useCanadaLists = settings.useCanadaLists !== false && !only.length
+  const total = boards.length + 1 + (useAdzuna ? 1 : 0) + (useSimplify ? 1 : 0) + (useCanadaLists ? 1 : 0)
   let done = 0
   const tick = (label: string): void => { done++; onProgress(done, total, label) }
 
@@ -110,6 +112,16 @@ export async function fetchAll(settings: Settings, onProgress: (done: number, to
     try { jobs.push(...(await withTimeout(fetchSimplify(), 2 * BOARD_LIMIT_MS, 'the SimplifyJobs list')).filter(j => !have.has(j.id))) } catch (e) { errors.push(`SimplifyJobs list: ${(e as Error).message}`) }
     tick('SimplifyJobs internship list')
   }
+  if (useCanadaLists) {
+    // Same dedupe: anything already collected (curated boards, SimplifyJobs) keeps its copy.
+    const have = new Set(jobs.map(j => j.id))
+    try {
+      const got = await withTimeout(fetchCanadaLists(have), 2 * BOARD_LIMIT_MS, 'the Canadian GitHub lists')
+      jobs.push(...got.jobs.filter(j => !have.has(j.id)))
+      errors.push(...got.errors)
+    } catch (e) { errors.push(`Canadian GitHub lists: ${(e as Error).message}`) }
+    tick('Canadian internship lists (GitHub)')
+  }
   if (useAdzuna) {
     const bigNames = new Set(boards.filter(b => b.big).map(b => b.company.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()))
     try { jobs.push(...await fetchAdzuna(settings.adzunaAppId, settings.adzunaAppKey, bigNames)) } catch (e) { errors.push(`Adzuna: ${(e as Error).message}`) }
@@ -126,7 +138,7 @@ export async function fetchDetail(j: RawJob): Promise<{ description: string; loc
   if (!j.description && (j.source === 'greenhouse' || j.source === 'lever' || j.source === 'ashby'))
     return { description: await postingText(j), location: j.location }
   // Some careers sites refuse automated reads (Tesla). The job is then judged on its title alone, and says so.
-  if (j.source === 'simplify') {
+  if (j.source === 'simplify' || j.source === 'ghlist') {
     // A page that is only a script shell (a few words of text) counts as unreadable.
     const text = await postingText(j).then(t => (t.length > 400 ? t : '')).catch(() => '')
     return { description: text || `${j.title}\n\n(The app could not read this posting's text automatically. Open the link to see the full posting.)`, location: j.location }

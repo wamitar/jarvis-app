@@ -106,7 +106,7 @@ export function placeUrl(raw: string): Placed | null {
 export const placedId = (p: Placed): string => `${p.ats}:${p.ats === 'workday' ? p.board.split('|')[0] : p.board}:${p.jobId}`
 
 // Mechanical-type roles (for another field: titles that could belong to it). Other categories are skipped here; the real relevance check is checkJob.
-const RELEVANT = /mechanic|mechatron|manufactur|hardware|aerospace|aeronaut|robot|propulsion|thermal|structur|design eng|product design|test eng|process eng|quality eng|industrial eng|materials|energy|automotive|vehicle|engineering (intern|co-?op|student)/i
+export const RELEVANT = /mechanic|mechatron|manufactur|hardware|aerospace|aeronaut|robot|propulsion|thermal|structur|design eng|product design|test eng|process eng|quality eng|industrial eng|materials|energy|automotive|vehicle|engineering (intern|co-?op|student)/i
 
 let cache: { etag: string; list: Listing[] } | null = null
 

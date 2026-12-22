@@ -189,6 +189,10 @@ export function SettingsPage({ aiInfo, state, reload, notify }: { aiInfo: AiStat
           <span><b>SimplifyJobs internship list.</b> A public, community-kept list of thousands of internships, linked straight to each company's own careers page (most of what shows up on LinkedIn). Well-known employers it reveals are added to the boards above automatically.</span>
         </label>
         <label className="check small" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={s.useCanadaLists !== false} onChange={e => save({ ...s, useCanadaLists: e.target.checked })} />
+          <span><b>Canadian internship lists on GitHub.</b> Three community-kept lists of Canadian internships and co-ops (Canadian-Internships-2027, frogg-canadian-internships and Canadian-Tech-Internships-2027), linked to each employer's own careers site. Postings already found elsewhere are not repeated.</span>
+        </label>
+        <label className="check small" style={{ alignItems: 'flex-start', marginTop: 10 }}>
           <input type="checkbox" style={{ marginTop: 3 }} checked={!!s.hideCanada} onChange={e => save({ ...s, hideCanada: e.target.checked }, e.target.checked ? 'Jobs in Canada will be left out from the next Get jobs.' : 'Jobs in Canada will be included again.')} />
           <span><b>Hide jobs in Canada.</b> Leaves out every job in Ontario and the rest of Canada, so only the USA and UK are searched and shown. Takes effect on the next Get jobs.</span>
         </label>

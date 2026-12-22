@@ -226,7 +226,7 @@ function JobDetail({ job, flag, clearFlag, noScores, state, reload, notify, go }
     <div>
       <div className="rowx" style={{ justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'nowrap' }}>
         <div><h2>{job.title}</h2><p className="muted">{job.company} · {job.location || 'Location not given'}</p>
-          <p style={{ marginTop: 6 }}><span className="pill">{REGION_LABEL[job.region]}</span><span className="pill">{job.source === 'manual' ? 'Added by you' : job.source === 'linkedin' ? 'LinkedIn alert' : job.source === 'simplify' ? 'SimplifyJobs' : job.source}</span>
+          <p style={{ marginTop: 6 }}><span className="pill">{REGION_LABEL[job.region]}</span><span className="pill">{job.source === 'manual' ? 'Added by you' : job.source === 'linkedin' ? 'LinkedIn alert' : job.source === 'simplify' ? 'SimplifyJobs' : job.source === 'ghlist' ? 'Canadian GitHub list' : job.source}</span>
             {job.postedAt && <span className="pill">Posted {new Date(job.postedAt).toLocaleDateString()}</span>}<span className="pill accent">{STATUS_LABEL[job.status]}</span></p></div>
         {!noScores && <div className={'score' + scoreClass(job.score)} style={{ width: 52, height: 52, fontSize: 16, flex: 'none' }}>{job.score ?? '–'}</div>}
       </div>
