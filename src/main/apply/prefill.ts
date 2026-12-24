@@ -1673,7 +1673,8 @@ async function attachFiles(fields: Located[], tailored: Tailored | null, res: Pr
     // A photo / avatar box is never for a document: a PDF in it errors and blocks Submit (Workable's optional "Photo").
     const hint = await frame.locator(`[data-ih-idx="${f.idx}"]`).first().evaluate((e: Element) => `${e.getAttribute('id') || ''} ${e.getAttribute('aria-label') || ''} ${e.getAttribute('data-testid') || ''} ${/pdf|doc/i.test(e.getAttribute('accept') || '') ? '' : (e.getAttribute('accept') || '').replace(/image\/[^,]*/i, 'photo')}`).catch(() => '')
     if (/photo|avatar|picture|headshot|profile[\s_-]?(image|pic)/i.test(`${key} ${hint}`)) continue
-    const isCover = /cover/i.test(key)
+    // Rippling's upload boxes say only "Drop or select": the cover letter one is told apart by its data-testid.
+    const isCover = /cover/i.test(key) || (/cover[\s_-]?letter/i.test(hint) && !/resume|résumé|\bcv\b|curriculum/i.test(`${key} ${hint}`))
     // An upload box for a transcript, portfolio, reference letter... gets the matching additional document.
     let extra = /resume|\bcv\b|curriculum/i.test(key) ? null : documentFor(`${f.question} ${f.label}`, documents())
     // Oracle Cloud labels every upload box "Upload Attachment" and says what it wants in the block's instructions

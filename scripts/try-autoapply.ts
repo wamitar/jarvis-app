@@ -108,6 +108,8 @@ let rbullHits = 0
 pages['rbull.oraclecloud.com'] = () => ++rbullHits < 2 ? '<h1>Job application form</h1><h2>You don\'t need to have an account</h2><p>Get started right away by simply using your email.</p>'
   : `<h1>You don't need to have an account</h1><label for="e">Email</label><input id="e" type="email"><button type="button" onclick='document.body.innerHTML = ${JSON.stringify(NEXT_FORM).replace(/'/g, '&#39;')}'>Next</button>`
 pages['rbullfail.oraclecloud.com'] = () => '<h1>Job application form</h1><h2>You don\'t need to have an account</h2><p>Get started right away by simply using your email.</p>'
+// Rippling: both upload boxes say only "Drop or select"; Apply stays disabled until the cover letter is attached.
+pages['rippling.test'] = () => form(['resume', 'cover_letter'].map(k => `<div><p>Drop or select (*)</p><input type="file" accept=".doc,.docx,.pdf" data-testid="input-${k}" required${k === 'cover_letter' ? ` onchange="document.querySelector('[type=submit]').disabled = !this.files.length"` : ''}></div>`).join(''), "document.body.innerHTML = '<h1>Thank you for applying!</h1>'").replace('<button type="submit">', '<button type="submit" disabled>')
 // BBA (Cornerstone): the confirmation after Submit.
 pages['bba.test'] = () => form('', "document.body.innerHTML = '<h1>Application</h1><p>Thank you! We appreciate your interest in BBA and the position for which you applied. Due to the high volume of applications, we will only be contacting individuals who are shortlisted.</p>'")
 // ATI (Phenom): a job page whose only box is "Get notified for similar jobs" (email + a button called Submit) plus the footer chat box. Apply Now leads to the form.
@@ -142,10 +144,12 @@ const first = await forAutoApply.newTab(profileDir, true)
 await first.context().route('**/*', route => { const u = new URL(route.request().url()); const make = pages[u.hostname]; return make ? route.fulfill({ contentType: 'text/html', body: make(u) }) : route.fulfill({ status: 404, body: '' }) })
 const ids: Record<string, string> = { 'oracle.test': 'oracle:ehaa:2425525', 'oracleother.test': 'oracle:ehaa:2425525' }
 const job = (host: string): Job => ({ id: ids[host] || host, source: ids[host] ? 'oracle' : 'greenhouse', company: host, title: 'Test', location: '', url: startUrls[host] || `https://${host}/`, applyUrl: startUrls[host] || `https://${host}/`, description: '', region: 'usa', status: 'new' } as unknown as Job)
+const pdf = (name: string): string => { const path = join(profileDir, name); writeFileSync(path, '%PDF-1.4'); return path }
+const tailoredFor: Record<string, unknown> = { 'rippling.test': { pdfPath: pdf('resume.pdf'), coverPdfPath: pdf('cover.pdf') } }
 const results: AutoApplyResult[] = []
 const deps = {
   profileDir, shotDir: join(profileDir, 'shots'),
-  prepare: async (id: string) => [job(id), id.includes('oraclecloud') ? { ...emptyProfile(), email: 'test.user@example.com' } : emptyProfile(), emptyResume(), null, 'haiku'] as never,
+  prepare: async (id: string) => [job(id), id.includes('oraclecloud') ? { ...emptyProfile(), email: 'test.user@example.com' } : emptyProfile(), emptyResume(), tailoredFor[id] || null, 'haiku'] as never,
   hooks: (id: string) => ({ getLogin: async () => id === 'acct.test' ? { email: 'test.user@example.com', password: 'Test-Pass-123!' } : null, isKnown: () => false, markKnown: () => {}, autoCreate: id === 'acct.test', autoContinue: true, onUpdate: () => {} }),
   onResult: (r: AutoApplyResult) => { results.push(r) }, onProgress: () => {}
 }
@@ -159,7 +163,7 @@ const expect: Record<string, RegExp> = { 'good.test': /^applied:/, 'robot.test':
   'ttmtech.wd5.myworkdayjobs.com': /no saved login/, 'stryker.wd1.myworkdayjobs.com': /no saved login/, 'iamgold-iacezv.fa.ocs.oraclecloud.com': /^applied:/, 'iconback.test': /no Submit button found/, 'splide.test': /^applied:/, 'datepick.test': /^applied:/,
   'closedjob.test': /posting has closed/, 'denied.test': /^flagged: the site refused or could not serve the page: "Access Denied/, 'unread.test': /^flagged: the application form on this page was not recognised/, 'preconfirm.test': /no confirmation after pressing Submit/, 'successfactors-fake.test': /^flagged: (no confirmation|site did not accept)/, 'urlconfirm.test': /^applied:/, 'faq.test': /^applied:/, 'already.test': /already applied/, 'alreadyp.test': /already applied/, 'emailconfirm.test': /no confirmation/,
   'sms.oraclecloud.com': /^flagged: email verification needed: the site sent its code by text message/, 'pinpre.oraclecloud.com': /^applied:/, 'pinpost.oraclecloud.com': /^applied:/, 'rbull.oraclecloud.com': /^applied:/, 'rbullfail.oraclecloud.com': /^flagged: stuck: Oracle's start page/,
-  'acct.test': /^applied:/, 'bba.test': /^applied:/, 'alertbox.test': /^applied:/, 'alertonly.test': /only a job-alert sign-up/, 'alertapply.test': /^applied:/, 'alertjob.test': /^flagged: the page shows a job-alert box and no Apply button/, 'talent.test': /^applied:/, 'talentonly.test': /only a talent-community sign-up/, 'gateway.test': /^flagged: the site refused or could not serve the page/, 'choice.test': /^(applied:|flagged: required field left empty)/, 'sfapply.test': /^applied:/ }
+  'acct.test': /^applied:/, 'bba.test': /^applied:/, 'alertbox.test': /^applied:/, 'alertonly.test': /only a job-alert sign-up/, 'alertapply.test': /^applied:/, 'alertjob.test': /^flagged: the page shows a job-alert box and no Apply button/, 'talent.test': /^applied:/, 'talentonly.test': /only a talent-community sign-up/, 'gateway.test': /^flagged: the site refused or could not serve the page/, 'choice.test': /^(applied:|flagged: required field left empty)/, 'sfapply.test': /^applied:/, 'rippling.test': /^applied:/ }
 let bad = 0
 for (const r of results) { const line = `${r.outcome}: ${r.reason}`; const ok = expect[r.jobId].test(line); if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${r.jobId.padEnd(14)} ${line}${r.shot ? ' [screenshot]' : ''}`) }
 // Every failed job keeps its page HTML next to the screenshot (<same name>.html), whatever the debug setting.
