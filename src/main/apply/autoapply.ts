@@ -60,6 +60,20 @@ const VERIFY_EMAIL = /verify your (email|account)|verification (code|link|email)
 // (Greenhouse's embedded form keeps its busy and done captions inside the button: "Submit your application Please wait... Done".)
 const SUBMIT_TEXT = /^\s*(submit( (my |your )?application)?(\s+please\s+wait\W*(\s+done)?)?|send application|complete application|finish( application)?|apply)\s*$/i
 const NEXT_TEXT = /^\s*(next|continue|save (and|&) continue|save and next|proceed|continue to (the |your )?application)\s*$/i
+/**
+ * SuccessFactors' final button, a span reading "Apply to Job" (id "367:_submitBtn", the number varies). Matched by its id and
+ * class, never by its words alone: on a job page "Apply to Job" opens the application.
+ */
+const sfSubmit = (f: Frame): Locator => f.locator('[role="button"][id$="_submitBtn"].rcmSaveButton').filter({ hasText: /^\s*apply( to job)?\s*$/i }).locator('visible=true')
+/** How many final Submit buttons the frame shows. */
+const submitCount = (f: Frame): Promise<number> => f.locator('button, input[type="submit"], [role="button"]').filter({ hasText: SUBMIT_TEXT }).or(sfSubmit(f)).locator('visible=true').count().catch(() => 0)
+/** Presses the final Submit button; false when there is none to press. */
+async function pressSubmit(p: Page): Promise<boolean> {
+  const sf = sfSubmit(p.mainFrame()).last()
+  if (!(await sf.count().catch(() => 0))) return pressByText(p, SUBMIT_TEXT)
+  await sf.click({ timeout: 5000 })
+  return true
+}
 
 class Skipped extends Error {}
 // skipCurrent() rejects the running job's race; the token lets a drive() left running in the background see it was skipped.
@@ -265,7 +279,7 @@ async function pressIconButton(p: Frame, re: RegExp): Promise<boolean> {
   // Never when the page has a Submit button of its own: a single-page form ends there, and a slider or date-picker arrow
   // labelled "Next" must not be pressed in its place.
   for (const f of p.page().frames()) {
-    if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) return false
+    if ((await submitCount(f)) > 0) return false
     const vals = f.locator('input[type="submit"], input[type="button"]').locator('visible=true')
     for (let i = 0, n = Math.min(await vals.count().catch(() => 0), 20); i < n; i++) if (SUBMIT_TEXT.test(await vals.nth(i).inputValue().catch(() => ''))) return false
   }
@@ -326,7 +340,7 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
   const wdText = workday ? (await wdBtn.innerText().catch(() => '')).trim() : ''
   if (DRY) {
     let found = workday && /submit/i.test(wdText)
-    if (!workday) for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) found = true
+    if (!workday) for (const f of p.frames()) if ((await submitCount(f)) > 0) found = true
     const invalid = await p.locator('[aria-invalid="true"], [role="alert"]').locator('visible=true').evaluateAll(els => els.map(e => {
       const lab = e.id ? document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.textContent : ''
       return (lab || e.getAttribute('aria-label') || (e as HTMLElement).innerText || e.getAttribute('name') || e.tagName).replace(/\s+/g, ' ').trim().slice(0, 60)
@@ -365,14 +379,14 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
   const preText = await bodyText(p)
   let pressed = false
   if (workday && /submit/i.test(wdText)) { await wdBtn.click({ timeout: 5000 }); pressed = true }
-  else pressed = await pressByText(p, SUBMIT_TEXT)
+  else pressed = await pressSubmit(p)
   if (!pressed) throw new Flag('no Submit button found')
   const pressedAt = Date.now() - 5000
   // Wording the page already had before Submit ("make sure your application is complete") is no proof: it only counts once the Submit button is gone.
   const stripAlerts = (t: string): string => t.replace(/[^.!\n]*\b(subscri\w+|job alerts?|newsletters?)\b[^.!\n]*/gi, '')
   const confirmedBefore = CONFIRMED.test(stripAlerts(preText))
   const submitShown = async (): Promise<boolean> => {
-    for (const f of p.frames()) if ((await f.locator('button, input[type="submit"], [role="button"]').locator('visible=true').filter({ hasText: SUBMIT_TEXT }).count().catch(() => 0)) > 0) return true
+    for (const f of p.frames()) if ((await submitCount(f)) > 0) return true
     return false
   }
   let coded = '', pinned = '', pinnedAt = 0
@@ -392,7 +406,7 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
       // The first message can still be on screen just after the second press: give the site a few seconds to answer.
       if (retriedAt) { if (Date.now() - retriedAt > 15_000) throw new Flag('the site said: "There was an error processing your application. Please try again."'); continue }
       await p.waitForTimeout(4000)
-      if (!(await pressByText(p, SUBMIT_TEXT))) throw new Flag('the site said: "There was an error processing your application. Please try again." and the Submit button was gone')
+      if (!(await pressSubmit(p))) throw new Flag('the site said: "There was an error processing your application. Please try again." and the Submit button was gone')
       retriedAt = Date.now()
       continue
     }
@@ -416,7 +430,7 @@ async function submitFinal(p: Page, workday: boolean, deadline: number, job: Job
     coded = await enterSecurityCode(p, boxes, pressedAt, deadline)
     if (!coded) throw new Flag(mailHooks.connected() ? 'Greenhouse emailed a security code that didn\'t arrive in Gmail (it asks for one when its robot check is unsure)' : 'the site emailed a security code to type in: connect Gmail in Settings so the app can read it')
     await p.waitForTimeout(500)
-    if (!(await pressByText(p, SUBMIT_TEXT))) throw new Flag('typed the emailed security code, but the Submit button stayed disabled')
+    if (!(await pressSubmit(p))) throw new Flag('typed the emailed security code, but the Submit button stayed disabled')
     i = 0
   }
   if (coded) throw new Flag('no confirmation after typing the emailed security code and pressing Submit again')
