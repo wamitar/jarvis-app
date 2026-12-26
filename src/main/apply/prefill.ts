@@ -2638,7 +2638,7 @@ const CREATE_LINK = /create an account|create account|register|sign up|new user/
  * and the Create Account button. Accepting the statement and pressing the button happen only when the user has
  * switched on "create accounts for me" in Settings, since that accepts the employer's terms on their behalf.
  */
-async function successFactorsCreate(p: Page, login: { email: string; password: string }, profile: Profile | undefined, hooks: WorkdayHooks, res: PrefillResult): Promise<'exists' | void> {
+async function successFactorsCreate(p: Page, login: { email: string; password: string }, profile: Profile | undefined, hooks: WorkdayHooks, res: PrefillResult): Promise<'created' | 'exists' | void> {
   res.page = 'Create account'
   const pw = login.password
   const fill = async (id: string, v: string): Promise<void> => { const l = p.locator(`#${id}`).first(); if (v && (await l.isVisible().catch(() => false))) await typeInto(l, v, true) }
@@ -2687,7 +2687,7 @@ async function successFactorsCreate(p: Page, login: { email: string; password: s
   res.filled.push('Pressed Create Account')
   let moved = false
   for (let i = 0; i < 30 && !moved; i++) { await p.waitForTimeout(500); moved = p.url() !== before || !(await p.locator('#fbclc_pwdConf').first().isVisible().catch(() => false)) }
-  if (moved) { res.note = 'Created your account with your saved email and password. The application is filled as it appears.'; return }
+  if (moved) { res.note = 'Created your account with your saved email and password. The application is filled as it appears.'; return 'created' }
   const err = (await p.locator('[role="alert"], .rcmValidationMsgArea, .error, [class*="error" i]').locator('visible=true').allInnerTexts().catch(() => [] as string[])).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ').slice(0, 200)
   if (saysAccountExists(err)) return 'exists'
   res.note = `${err ? `The site says: "${err}". ` : 'The account page did not move on. '}Finish creating the account in the browser; the app carries on once you are in.`
@@ -3062,7 +3062,9 @@ async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site 
     // Account creation is tried once per site: pressing it again on a page that did not move on only repeats the failure.
     if (siteCreateTried.has(host)) { res.page = 'Create account'; res.note = 'The app already tried to create an account on this site and the page did not move on. Finish the account yourself in the browser; the app carries on once you are in.'; return res }
     siteCreateTried.add(host)
-    if ((await successFactorsCreate(p, login, profile, hooks, res)) === 'exists') {
+    const made = await successFactorsCreate(p, login, profile, hooks, res)
+    if (made === 'created') { siteSignedIn.set(host, Date.now()) }
+    else if (made === 'exists') {
       siteRejected.add(host)
       if ((await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, true)) === 'done') siteSignedIn.set(host, Date.now())
     }
@@ -3133,7 +3135,9 @@ async function siteSignIn(p: Page, hooks: WorkdayHooks, profile?: Profile, site 
     }
     if (await p.locator('#fbclc_pwdConf').first().waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)) {
       res.filled.push('Sign-in was not accepted, so the app opened Create an Account')
-      if ((await successFactorsCreate(p, login, profile, hooks, res)) === 'exists') {
+      const made = await successFactorsCreate(p, login, profile, hooks, res)
+      if (made === 'created') { siteSignedIn.set(host, Date.now()) }
+      else if (made === 'exists') {
         siteRejected.add(host)
         if ((await existingAccount(p, login, hooks, res, host, [shown, site], startUrl, true)) === 'done') siteSignedIn.set(host, Date.now())
       }

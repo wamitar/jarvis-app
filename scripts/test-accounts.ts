@@ -206,6 +206,19 @@ await pg6.goto('https://reset3.test/')
 r = await _test.siteSignIn(pg6, { ...baseHooks, resetToSavedPassword: true, mail: { connected: () => false, findReset: async () => null } }, profile)
 check('Gmail not connected: no reset requested', site.forgot === 0 && /Gmail/.test(r.note), r.note)
 
+// 15. SuccessFactors: sign-in refused, account created; when the session has run out later, Sign In is pressed again.
+pages['https://sf.test/'] = `<h1>Sign In</h1><form onsubmit="event.preventDefault(); err.textContent = 'Invalid login'"><input name="username"><input type="password"><div id="err" class="error"></div><button type="submit">Sign In</button></form><a href="/create">Create an account</a>`
+pages['https://sf.test/create'] = `<h1>Create an Account</h1><input id="fbclc_userName"><input id="fbclc_emailConf"><input type="password" id="fbclc_pwd"><input type="password" id="fbclc_pwdConf"><button id="fbclc_createAccountButton" onclick="document.body.innerHTML = '<h1>Application</h1>'">Create Account</button>`
+await page.goto('https://sf.test/')
+r = await _test.siteSignIn(page, baseHooks, profile)
+check('SuccessFactors: refused sign-in leads to a created account', /^Created your account/.test(r.note), r.note)
+const realNow = Date.now
+Date.now = () => realNow() + 3 * 60_000
+await page.goto('https://sf.test/')
+r = await _test.siteSignIn(page, baseHooks, profile)
+Date.now = realNow
+check('SuccessFactors: a later job signs in again after the account was created', r.filled.includes('Pressed Sign In'), r.note)
+
 await browser.close()
 console.log(bad ? `${bad} FAILED` : 'all passed')
 process.exit(bad ? 1 : 0)
